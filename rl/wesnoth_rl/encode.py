@@ -1,0 +1,330 @@
+"""Turns an observation into numbers for the network.
+
+Units and terrain are described by what they do (damage, resistances, movement costs), never by name, so that the
+network can handle types it has not met.
+
+Maps are stored in sheared ("axial") coordinates: hex (x, y) goes to column x - 1, row y - 1 + x // 2. There, the six
+neighbours of every hex are at the same six offsets, which a normal convolution can use (see network.HexConv).
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
+KINDS = ["end", "move", "attack", "recruit", "recall"]
+IMPASSABLE = 6  # movement costs are cut off here
+
+PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healing", "village_own", "village_not_own",
+           "recruit_hex", "reachable", "own_move_cost", "own_defense", "enemy_move_cost", "enemy_defense",
+           "goal_reach", "goal_block", "goal_distance",
+           "own", "ally", "enemy", "leader", "goal_defeat", "goal_protect", "hp", "hp_fraction", "xp_fraction", "level",
+           "cost", "moves", "max_moves", "attacks_left", "light", "poisoned", "slowed", "melee", "ranged"]
+          + ["deals_" + d for d in DAMAGE_TYPES] + ["resists_" + d for d in DAMAGE_TYPES])
+PLANE = {name: i for i, name in enumerate(PLANES)}
+GLOBALS = ["turn", "turns_left", "gold", "income", "lawful_bonus", "own_units", "enemy_units", "recalls",
+           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"]
+FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near", "move_closer", "move_healing",
+             "move_from_keep", "move_to_keep",
+             "attack_damage", "attack_kill", "attack_received", "attack_death", "attack_on_goal", "attack_ranged",
+             "attack_no_answer",
+             "unit_cost", "unit_gold_left", "unit_hp", "unit_moves", "unit_level", "unit_melee", "unit_ranged"]
+            + ["unit_deals_" + d for d in DAMAGE_TYPES])
+FEATURE = {name: i for i, name in enumerate(FEATURES)}
+
+
+@dataclass
+class Encoded:
+    planes: np.ndarray    # planes x rows x columns
+    globals: np.ndarray
+    kinds: np.ndarray     # for each legal action: its number in KINDS,
+    sources: np.ndarray   # the hex of the unit (for recruits: the hex to place it on) as row * columns + column,
+    targets: np.ndarray   # the hex moved to or attacked,
+    features: np.ndarray  # the FEATURES,
+    groups: np.ndarray    # and how many actions share its unit and kind
+
+
+def cell(x, y):
+    return y - 1 + x // 2, x - 1
+
+
+def distance(x1, y1, x2, y2):
+    """Hexes between two locations, as in Wesnoth."""
+    dq, dr = x2 - x1, (y2 + x2 // 2) - (y1 + x1 // 2)
+    return max(abs(dq), abs(dr), abs(dq - dr))
+
+
+def neighbours(x, y):
+    up = y - 1 if x % 2 else y
+    return [(x, y - 1), (x, y + 1), (x - 1, up), (x - 1, up + 1), (x + 1, up), (x + 1, up + 1)]
+
+
+def time_bonus(alignment, light):
+    """Percent of extra damage at this light level."""
+    return {"lawful": light, "chaotic": -light, "liminal": -abs(light)}.get(alignment, 0)
+
+
+def strength(attacks):
+    """Most damage per fight in melee, at range, and of each damage type."""
+    out = np.zeros(2 + len(DAMAGE_TYPES), np.float32)
+    for a in attacks:
+        total = a["damage"] * a["strikes"] / 40
+        reach = int(a["range"] == "ranged")
+        out[reach] = max(out[reach], total)
+        if a["type"] in DAMAGE_TYPES:
+            i = 2 + DAMAGE_TYPES.index(a["type"])
+            out[i] = max(out[i], total)
+    return out
+
+
+def expected_damage(attack, stats, light, target_stats, target_terrain):
+    """Average damage of one attack, without special abilities. Players see the same numbers before attacking."""
+    bonus = 1 + time_bonus(stats["alignment"], light) / 100
+    resist = target_stats["resist"].get(attack["type"], 0) / 100
+    hit = 1 - target_stats["defense"].get(target_terrain, 0) / 100
+    return attack["damage"] * bonus * (1 - resist) * attack["strikes"] * hit
+
+
+def goal_hexes(request, wins):
+    """Hexes to reach, and the hexes of visible units to defeat, for goals we must fulfil (wins) or prevent."""
+    units = {u["id"]: u for u in request["units"]}
+    out = []
+    for goal in request["goals"]:
+        if goal["win"] == wins and goal["type"] in ("defeat", "reach", "block_enemies"):
+            out += [tuple(h) for h in goal.get("hexes", [])]
+            out += [(units[i]["x"], units[i]["y"]) for i in goal.get("units", [])
+                    if goal["type"] == "defeat" and i in units]
+    return out
+
+
+def _terrain_averages(units, stats, codes):
+    """Average movement cost and defense of these units for each terrain code."""
+    known = [stats[u["id"]] for u in units if u["id"] in stats]
+    out = {}
+    for code in codes:
+        cost = [min(s["move_cost"].get(code, IMPASSABLE), IMPASSABLE) / IMPASSABLE for s in known]
+        defense = [s["defense"].get(code, 0) / 100 for s in known]
+        out[code] = (sum(cost) / len(cost), sum(defense) / len(defense)) if known else (0, 0)
+    return out
+
+
+def encode(request, game, banned=()):
+    """Returns (Encoded, actions): actions[i] is the action to send for the i-th legal action.
+    `banned` holds actions the game has refused."""
+    board, units, side = game.map, request["units"], request["side"]
+    width, height = board["w"], board["h"]
+    planes = np.zeros((len(PLANES), height + width // 2, width), np.float32)
+    own = [u for u in units if u["side"] == side]
+    enemies = [u for u in units if u["enemy"]]
+    at = {(u["x"], u["y"]): u for u in units}
+    stats, types = game.unit_stats, board["types"]
+
+    def put(name, x, y, value=1.0):
+        planes[(PLANE[name], *cell(x, y))] = value
+
+    # The map
+    own_terrain, enemy_terrain = (_terrain_averages(us, stats, types) for us in (own, enemies))
+    wins = goal_hexes(request, True)
+    by_code = {}
+    for code, info in types.items():
+        column = np.zeros(len(PLANES), np.float32)
+        column[PLANE["on_board"]] = 1
+        for name in ("village", "castle", "keep"):
+            column[PLANE[name]] = bool(info.get(name))
+        column[PLANE["healing"]] = (info.get("healing") or 0) / 8
+        column[PLANE["own_move_cost"]], column[PLANE["own_defense"]] = own_terrain[code]
+        column[PLANE["enemy_move_cost"]], column[PLANE["enemy_defense"]] = enemy_terrain[code]
+        by_code[code] = column
+    hidden = np.zeros(len(PLANES), np.float32)
+    hidden[[PLANE["on_board"], PLANE["unknown"]]] = 1
+    fog = request.get("fog")
+    for y in range(1, height + 1):
+        for x in range(1, width + 1):
+            row, column = cell(x, y)
+            planes[:, row, column] = by_code.get(board["terrain"][y - 1][x - 1], hidden)
+            if fog and fog[y - 1][x - 1] == "1":
+                put("fogged", x, y)
+            if wins:
+                put("goal_distance", x, y, min(distance(x, y, *h) for h in wins) / 20)
+    for x, y, owner in request["villages"]:
+        put("village_own" if owner == side else "village_not_own", x, y)
+    for x, y in request["recruit_hexes"]:
+        put("recruit_hex", x, y)
+    for u in own:
+        for x, y in u["reach"]:
+            put("reachable", x, y)
+
+    # Goals and units
+    protect, defeat = set(), set()
+    for goal in request["goals"]:
+        if goal["type"] in ("reach", "block_enemies"):
+            for x, y in goal.get("hexes", []):
+                put("goal_reach" if goal["type"] == "reach" else "goal_block", x, y)
+        elif goal["type"] == "keep_alive":
+            protect.update(goal["units"])
+        elif goal["type"] == "defeat":
+            defeat.update(goal["units"])
+    for u in units:
+        s, x, y = stats[u["id"]], u["x"], u["y"]
+        put("own" if u["side"] == side else "enemy" if u["enemy"] else "ally", x, y)
+        put("leader", x, y, bool(u["leader"]))
+        put("goal_defeat", x, y, u["id"] in defeat)
+        put("goal_protect", x, y, u["id"] in protect)
+        put("hp", x, y, u["hp"] / 50)
+        put("hp_fraction", x, y, u["hp"] / max(u["max_hp"], 1))
+        put("xp_fraction", x, y, u["xp"] / max(u["max_xp"], 1))
+        put("level", x, y, s["level"] / 3)
+        put("cost", x, y, s["cost"] / 40)
+        put("moves", x, y, u.get("moves", 0) / 8)
+        put("max_moves", x, y, s["max_moves"] / 8)
+        put("attacks_left", x, y, u.get("attacks", 0))
+        put("light", x, y, time_bonus(s["alignment"], u["light"]) / 25)
+        put("poisoned", x, y, "poisoned" in u["status"])
+        put("slowed", x, y, "slowed" in u["status"])
+        row, column = cell(x, y)
+        first = PLANE["melee"]
+        power = strength(s["attacks"])
+        planes[first:first + len(power), row, column] = power
+        for i, d in enumerate(DAMAGE_TYPES):
+            put("resists_" + d, x, y, s["resist"].get(d, 0) / 100)
+
+    turns_left = request["max_turns"] - request["turn"] + 1 if request["max_turns"] > 0 else 100
+    goal_types = {g["type"] for g in request["goals"] if g["win"]}
+    general = np.array([request["turn"] / 20, min(turns_left, 100) / 20, request["gold"] / 100, request["income"] / 20,
+                        request["lawful_bonus"] / 25, len(own) / 10, len(enemies) / 10, len(request["recall"]) / 10,
+                        *("defeat" in goal_types, "reach" in goal_types, "survive" in goal_types,
+                          "kill_count" in goal_types)], np.float32)
+
+    # Legal actions
+    actions, rows, groups = [], [], []
+    current = None  # features of the action being added
+
+    def add(group, action, source, target):
+        nonlocal current
+        current = np.zeros(len(FEATURES), np.float32)
+        if action in banned:
+            return
+        def index(h):
+            row, column = cell(*h)
+            return row * width + column
+        actions.append(action)
+        rows.append((KINDS.index(action[0]), index(source), index(target), current))
+        groups.append(group)
+
+    def feature(name, value):
+        current[FEATURE[name]] = value
+
+    add("end", ("end",), (1, 1), (1, 1))
+    enemy_hexes = {(u["x"], u["y"]) for u in enemies}
+    for u in own:
+        here, s = (u["x"], u["y"]), stats[u["id"]]
+        here_code = board["terrain"][here[1] - 1][here[0] - 1]
+        far = min((distance(*here, *h) for h in wins), default=0)
+        for x, y in u["reach"]:
+            if (x, y) == here:
+                continue
+            code = board["terrain"][y - 1][x - 1]
+            info = types.get(code, {})
+            add(("move", here), ("move", *here, x, y), here, (x, y))
+            feature("move_distance", distance(*here, x, y) / 8)
+            feature("move_defense", s["defense"].get(code, 0) / 100)
+            feature("move_village", planes[(PLANE["village_not_own"], *cell(x, y))])
+            feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(x, y)) / 3)
+            if wins:
+                feature("move_closer", (far - min(distance(x, y, *h) for h in wins)) / 8)
+            feature("move_healing", (info.get("healing") or 0) / 8)
+            if u["leader"]:
+                feature("move_from_keep", bool(types.get(here_code, {}).get("keep")))
+                feature("move_to_keep", bool(info.get("keep")))
+    for x1, y1, x2, y2 in request["attacks"]:
+        u, enemy = at[x1, y1], at[x2, y2]
+        s, es = stats[u["id"]], stats[enemy["id"]]
+        code, enemy_code = board["terrain"][y1 - 1][x1 - 1], board["terrain"][y2 - 1][x2 - 1]
+        for number, attack in enumerate(s["attacks"], 1):
+            answers = [a for a in es["attacks"] if a["range"] == attack["range"]]
+            dealt = expected_damage(attack, s, u["light"], es, enemy_code)
+            received = max((expected_damage(a, es, enemy["light"], s, code) for a in answers), default=0)
+            add(("attack", (x1, y1)), ("attack", x1, y1, x2, y2, number), (x1, y1), (x2, y2))
+            feature("attack_damage", dealt / 20)
+            feature("attack_kill", min(dealt / max(enemy["hp"], 1), 1.5))
+            feature("attack_received", received / 20)
+            feature("attack_death", min(received / max(u["hp"], 1), 1.5))
+            feature("attack_on_goal", enemy["id"] in defeat)
+            feature("attack_ranged", attack["range"] == "ranged")
+            feature("attack_no_answer", not answers)
+
+    def new_unit(action, s, hp, price):
+        x, y = action[2:]
+        add(action[:2], action, (x, y), (x, y))
+        feature("unit_cost", price / 40)
+        feature("unit_gold_left", (request["gold"] - price) / 100)
+        feature("unit_hp", hp / 50)
+        feature("unit_moves", s.get("max_moves", 0) / 8)
+        feature("unit_level", s["level"] / 3)
+        power = strength(s.get("attacks", []))
+        current[FEATURE["unit_melee"]:FEATURE["unit_melee"] + len(power)] = power
+
+    for x, y in request["recruit_hexes"]:
+        for name in request["recruits"]:
+            s = game.recruit_stats[name]
+            if s["cost"] <= request["gold"]:
+                new_unit(("recruit", name, x, y), s, s["max_hp"], s["cost"])
+        for r in request["recall"]:
+            if r["cost"] <= request["gold"]:
+                new_unit(("recall", r["id"], x, y), r, r["hp"], r["cost"])
+
+    sizes = {}
+    for group in groups:
+        sizes[group] = sizes.get(group, 0) + 1
+    return Encoded(planes, general, np.array([r[0] for r in rows], np.int64), np.array([r[1] for r in rows], np.int64),
+                   np.array([r[2] for r in rows], np.int64), np.array([r[3] for r in rows], np.float32),
+                   np.array([sizes[g] for g in groups], np.float32)), actions
+
+
+class Progress:
+    """How far the side has come, from 0 to about 0.7, using only what it has seen.
+
+    Rewarding the change of such a number does not change which strategy is best
+    (Ng et al. 1999, https://people.eecs.berkeley.edu/~russell/papers/icml99-shaping.pdf)."""
+
+    def __init__(self):
+        self.enemies = {}  # id: (location, share of hitpoints left, value) as last seen
+
+    def __call__(self, request, game):
+        units = {u["id"]: u for u in request["units"]}
+        fog = request.get("fog")
+        for u in request["units"]:
+            if u["enemy"]:
+                self.enemies[u["id"]] = ((u["x"], u["y"]), u["hp"] / max(u["max_hp"], 1), game.unit_stats[u["id"]]["cost"])
+        for name, ((x, y), _, value) in self.enemies.items():
+            # Gone from a hex we can see: count it as dead until it shows up again.
+            if name not in units and not (fog and fog[y - 1][x - 1] == "1"):
+                self.enemies[name] = ((x, y), 0, value)
+
+        own = [u for u in request["units"] if u["side"] == request["side"]]
+        size = game.map["w"] + game.map["h"]
+
+        def closeness(movers, hexes):
+            gaps = [distance(u["x"], u["y"], *h) for u in movers for h in hexes]
+            return 1 - min(1, min(gaps) / size * 2) if gaps else 0
+
+        best = 0
+        for goal in request["goals"]:
+            if not goal["win"]:
+                continue
+            value = 0
+            if goal["type"] == "defeat":
+                left = [self.enemies[i] for i in goal["units"] if i in self.enemies]
+                alive = [e[0] for e in left if e[1] > 0]
+                if left:
+                    value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(own, alive)
+            elif goal["type"] == "reach":
+                movers = [u for u in own if u["id"] in goal["units"]] if "units" in goal else own
+                value = closeness(movers, goal.get("hexes", []))
+            elif goal["type"] == "survive":
+                value = request["turn"] / max(request["turn"] + goal["turns_left"], 1)
+            elif goal["type"] == "kill_count":
+                value = goal["done"] / max(goal["needed"], 1)
+            best = max(best, value)
+        ours = request["gold"] + sum(game.unit_stats[u["id"]]["cost"] * u["hp"] / max(u["max_hp"], 1) for u in own)
+        theirs = sum(share * value for _, share, value in self.enemies.values())
+        return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1)

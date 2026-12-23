@@ -4,6 +4,7 @@
   play.py Two_Brothers/01_Rooting_Out_a_Mage                      random moves, no graphics
   play.py Two_Brothers/01_Rooting_Out_a_Mage --gui --delay 300    the same in the normal game
   play.py Two_Brothers/01_Rooting_Out_a_Mage --record out.jsonl   the built-in AI plays; save what it saw and did
+  play.py RL_Test/rl_tiny --policy out/tiny/latest.pt --gui       a trained network plays
   play.py --watch replay.gz                                       watch a saved replay
 """
 import argparse
@@ -21,6 +22,7 @@ def main():
     parser.add_argument("--gui", action="store_true")
     parser.add_argument("--delay", type=int, default=0, help="milliseconds to wait before each action")
     parser.add_argument("--seed", type=int, help="seed of the random moves (Wesnoth's own dice stay random)")
+    parser.add_argument("--policy", metavar="FILE", help="trained network (needs PyTorch); default: random moves")
     parser.add_argument("--record", metavar="FILE", help="let the built-in AI play and write all messages as JSON lines")
     parser.add_argument("--replay", metavar="FILE", help="save the Wesnoth replay here (.gz)")
     parser.add_argument("--watch", metavar="FILE", help="open a saved replay in the normal game")
@@ -39,7 +41,11 @@ def main():
         if out:
             out.write(json.dumps(message, ensure_ascii=False) + "\n")
 
-    policy = RandomPolicy(args.seed)
+    if args.policy:
+        from wesnoth_rl.learned_policy import LearnedPolicy
+        policy = LearnedPolicy(args.policy, args.seed)
+    else:
+        policy = RandomPolicy(args.seed)
     with Game(*args.scenario.split("/"), mode="record" if args.record else "policy", gui=args.gui,
               delay_ms=args.delay, replay_to=args.replay, on_message=on_message) as game:
         while (request := game.next_request()) is not None:

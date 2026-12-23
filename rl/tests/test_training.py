@@ -1,0 +1,96 @@
+"""Checks of the network and the training code. Needs PyTorch and a built Wesnoth."""
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from train import DISCOUNT, credit  # noqa: E402
+from wesnoth_rl import Game  # noqa: E402
+from wesnoth_rl.encode import PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
+from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
+from wesnoth_rl.network import HexConv, Network, collate  # noqa: E402
+
+
+def positions(scenario, count):
+    """Some positions of a real game, played by a network that starts from nothing."""
+    record, network = [], Network(16, 2)
+    policy = LearnedPolicy(network, seed=1, record=record)
+    with Game(*scenario.split("/")) as game:
+        while len(record) < count and (request := game.next_request()) is not None:
+            game.reply(policy(request, game))
+    return network, record
+
+
+class HexTest(unittest.TestCase):
+    def test_convolution_sees_exactly_the_neighbours(self):
+        conv = HexConv(1, 1)
+        torch.nn.init.ones_(conv.weight)
+        torch.nn.init.zeros_(conv.bias)
+        for x, y in ((4, 4), (5, 4)):
+            plane = torch.zeros(1, 1, 12, 8)
+            plane[(0, 0, *cell(x, y))] = 1
+            seen = {tuple(h) for h in torch.nonzero(conv(plane)[0, 0] > 0.5).tolist()}
+            self.assertEqual(seen, {cell(*h) for h in neighbours(x, y) + [(x, y)]})
+
+    def test_distance(self):
+        self.assertTrue(all(distance(x, y, *h) == 1 for x, y in ((4, 4), (5, 4)) for h in neighbours(x, y)))
+        self.assertEqual(distance(1, 1, 5, 1), 4)
+        self.assertEqual(distance(3, 2, 3, 9), 7)
+
+
+class GameTest(unittest.TestCase):
+    def test_neighbours_and_actions_agree_with_the_game(self):
+        with Game("RL_Test", "rl_tiny") as game:
+            request = game.next_request()
+            encoded, actions = encode(request, game)
+            hero = next(u for u in request["units"] if u["id"] == "Hero")
+            near = set(neighbours(hero["x"], hero["y"]))
+            self.assertLessEqual(near, {tuple(h) for h in hero["reach"]})  # all free and passable at the start
+            self.assertEqual(len(actions), 1 + len(hero["reach"]) + 3 * len(request["recruit_hexes"]))
+            self.assertEqual(encoded.planes[(PLANE["leader"], *cell(hero["x"], hero["y"]))], 1)
+            self.assertEqual(encoded.planes[PLANE["on_board"]].sum(), game.map["w"] * game.map["h"])
+            self.assertEqual(encoded.planes[PLANE["goal_defeat"]].sum(), 1)
+            # A refused action is not offered again.
+            self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
+            self.assertGreaterEqual(Progress()(request, game), 0)
+
+
+class NetworkTest(unittest.TestCase):
+    def test_playing_and_learning_agree(self):
+        """Batches with maps of other sizes must give the probabilities the actions had when they were played."""
+        network, small = positions("RL_Test/rl_tiny", 12)
+        big = positions("Two_Brothers/01_Rooting_Out_a_Mage", 4)[1]
+        # not the initial, undecided network
+        for p in network.parameters():
+            torch.nn.init.normal_(p, 0, 0.1)
+        mixed = [r[1] for r in small + big]
+        with torch.no_grad():
+            together, values = network(collate(mixed))
+            alone = [network(collate([p])) for p in mixed]
+        torch.testing.assert_close(together, torch.cat([a[0] for a in alone]), atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(values, torch.cat([a[1] for a in alone]), atol=1e-4, rtol=1e-4)
+
+    def test_probabilities_start_equal_per_unit_and_kind(self):
+        _, record = positions("RL_Test/rl_tiny", 1)
+        position = record[0][1]
+        with torch.no_grad():
+            logp, value = Network(16, 2)(collate([position]))
+        self.assertAlmostEqual(float(logp.exp().sum()), 1, places=5)
+        np.testing.assert_allclose(logp.exp().numpy() * position.groups, 1 / 5, rtol=1e-4)  # end, move, 3 recruits
+        self.assertEqual(float(value), 0)
+
+
+class CreditTest(unittest.TestCase):
+    def test_exact_values_need_no_correction(self):
+        potentials, n = [0.1, 0.3, 0.2], 3
+        values = [DISCOUNT ** (n - 1 - t) - potentials[t] for t in range(n)]
+        advantages, returns = credit(values, potentials, 1.0)
+        np.testing.assert_allclose(advantages, 0, atol=1e-6)
+        np.testing.assert_allclose(returns, values, atol=1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()

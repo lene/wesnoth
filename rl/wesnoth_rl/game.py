@@ -175,7 +175,7 @@ class Game:
             elif kind == "choice" or kind == "obs" and not message.get("demo"):
                 self._waiting = True
                 if kind == "obs":
-                    message["goals"] = current_goals(self.key, message, self.map["items"])
+                    message["goals"] = current_goals(self.key, message, self.map)
                 return message
             elif kind == "end":
                 self.result = message

@@ -17,7 +17,7 @@ from wesnoth_rl.random_policy import RandomPolicy
 
 TRAINING = ["Two_Brothers/01_Rooting_Out_a_Mage", "The_South_Guard/01_Born_to_the_Banner",
             "Secrets of the Ancients/01_Slipping_Away", "Eastern_Invasion/01_Eastern_Invasion",
-            "Descent_into_Darkness/01_Saving_Parthyn"]
+            "Liberty/01_The_Raid"]
 
 
 def play(job):

@@ -1,7 +1,7 @@
 """Turns the objectives a player reads on screen into goals a program can use.
 
 Only lines currently shown are active, so goals change when the scenario changes them.
-Locations come from what is visible: an item on the map or coordinates in the text.
+Locations come from what is visible: an item or label on the map, or coordinates in the text.
 """
 import html
 import json
@@ -31,8 +31,8 @@ def objective_lines(markup):
     return out
 
 
-def current_goals(scenario, obs, items):
-    """`scenario` is "Campaign/scenario id"; `items` is the item list of the map message."""
+def current_goals(scenario, obs, game_map):
+    """`scenario` is "Campaign/scenario id"; `game_map` is the last map message."""
     rules = _ALL.get(scenario, []) + _COMMON
     goals = []
     for win, text in objective_lines(obs["objectives"]):
@@ -46,8 +46,12 @@ def current_goals(scenario, obs, items):
                 goal["units"] = rule["units"]
             if rule.get("enemy_leaders"):
                 goal["units"] = [u["id"] for u in obs["units"] if u["enemy"] and u["leader"]]
+            if rule.get("all_enemies"):
+                goal["units"] = [u["id"] for u in obs["units"] if u["enemy"]]
             if "item" in rule:
-                goal["hexes"] = [[x, y] for x, y, image in items if rule["item"] in image]
+                goal["hexes"] = [[x, y] for x, y, image in game_map["items"] if rule["item"] in image]
+            if "label" in rule:
+                goal["hexes"] = [[x, y] for x, y, text in game_map["labels"] if rule["label"] in text]
             if rule.get("hex_from_text"):
                 goal["hexes"] = [[int(match[1]), int(match[2])]]
             if rule["type"] in ("survive", "turn_limit"):

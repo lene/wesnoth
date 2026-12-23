@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Train a network with reinforcement learning (PPO, https://arxiv.org/abs/1707.06347).
+
+  train.py out/tiny --scenarios RL_Test/rl_tiny --rounds 100     continues where it stopped if out/tiny exists
+  train.py out/tiny --evaluate 200                               win rate of the latest network
+
+Each round, several processes play whole games with the current network, then the network learns from them.
+The directory gets latest.pt (network and optimizer), generation-*.pt every few rounds, and log.jsonl.
+"""
+import argparse
+import json
+import math
+import random
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from wesnoth_rl import Game, GameError
+from wesnoth_rl.encode import Progress
+from wesnoth_rl.learned_policy import LearnedPolicy
+from wesnoth_rl.network import Network, collate, load, save
+
+DISCOUNT, TRACE = 0.998, 0.95  # per decision
+_loaded = (None, None)  # each process keeps the network it used last
+
+
+def start_worker():
+    torch.set_num_threads(1)  # the processes share the cores between them
+
+
+def play(job):
+    """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
+    global _loaded
+    path, version, scenario, seed, best, learn = job
+    if _loaded[0] != (path, version):
+        _loaded = (path, version), load(path)[0]
+    record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
+    policy = LearnedPolicy(_loaded[1], seed, best, record=record)
+    row = {"scenario": scenario}
+    try:
+        with Game(*scenario.split("/")) as game:
+            while (request := game.next_request()) is not None:
+                potential = progress(request, game) if request["t"] == "obs" else None
+                game.reply(policy(request, game))
+                if len(record) > len(potentials):
+                    potentials.append(potential)
+                    record[-1] = record[-1][1:]  # the raw observation is no longer needed
+            row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
+    except GameError as error:
+        return {**row, "result": "failed", "error": str(error)[:500]}, []
+    row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
+    if not learn or not record:
+        return row, []
+    values = [r[3] for r in record]
+    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0)
+    return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
+
+
+def credit(values, potentials, outcome):
+    """How much better each decision turned out than expected (generalized advantage estimation), and the target for
+    the value estimate. The reward is the outcome at the end, plus the change in progress at each step."""
+    n, advantages, running = len(values), np.zeros(len(values), np.float32), 0.0
+    for t in reversed(range(n)):
+        last = t == n - 1
+        reward = (outcome if last else DISCOUNT * potentials[t + 1]) - potentials[t]
+        running = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t] + (0 if last else DISCOUNT * TRACE * running)
+        advantages[t] = running
+    return advantages, advantages + np.array(values, np.float32)
+
+
+def learn(network, optimizer, steps, args, device):
+    """Several passes over the decisions of this round. Returns averages for the log."""
+    advantages = np.array([s[3] for s in steps])
+    mean, spread = advantages.mean(), advantages.std() + 1e-6
+    totals, batches = Counter(), 0
+    network.train()
+    for _ in range(args.passes):
+        random.shuffle(steps)
+        for start in range(0, len(steps), args.batch):
+            part = steps[start:start + args.batch]
+            batch = collate([s[0] for s in part], device)
+            chosen = torch.tensor([s[1] for s in part], device=device)
+            before = torch.tensor([s[2] for s in part], device=device)
+            advantage = torch.tensor([(s[3] - mean) / spread for s in part], device=device, dtype=torch.float32)
+            target = torch.tensor([s[4] for s in part], device=device, dtype=torch.float32)
+            logp, value = network(batch)
+            counts = torch.bincount(batch["owner"], minlength=len(part))
+            now = logp[torch.cumsum(counts, 0) - counts + chosen]
+            ratio = torch.exp(now - before)
+            gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).mean()
+            error = torch.nn.functional.mse_loss(value, target)
+            entropy = -torch.zeros(len(part), device=device).index_add(0, batch["owner"], logp.exp() * logp).mean()
+            loss = -gain + args.value_weight * error - args.entropy * entropy
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(network.parameters(), 0.5)
+            optimizer.step()
+            with torch.no_grad():
+                drift = (before - now).mean().item()
+            for name, x in (("value_error", error), ("entropy", entropy), ("drift", drift)):
+                totals[name] += float(torch.as_tensor(x).detach())
+            batches += 1
+        if drift > 0.05:  # the policy has moved far from the one that played: stop reusing these games
+            break
+    return {k: round(v / batches, 4) for k, v in totals.items()}
+
+
+def summarize(rows):
+    out = {}
+    for scenario in sorted({r["scenario"] for r in rows}):
+        done = [r for r in rows if r["scenario"] == scenario and r["result"] != "failed"]
+        n = max(len(done), 1)
+        out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
+                         **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
+                                                                            "decisions")}}
+    return out
+
+
+def interval(won, games):
+    """95% Wilson interval of a win rate, in percent."""
+    if not games:
+        return 0, 100
+    z, p = 1.96, won / games
+    middle, half = p + z * z / 2 / games, z * math.sqrt(p * (1 - p) / games + z * z / 4 / games ** 2)
+    return tuple(round(100 * (middle + sign * half) / (1 + z * z / games), 1) for sign in (-1, 1))
+
+
+def play_many(pool, jobs):
+    results = list(pool.map(play, jobs))
+    failed = [r["error"] for r, _ in results if r["result"] == "failed"]
+    for error in failed:
+        print("game failed:", error, flush=True)
+    if len(failed) > len(jobs) / 10:
+        raise SystemExit("too many games failed")
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--scenarios", nargs="+", default=["RL_Test/rl_tiny"])
+    parser.add_argument("--rounds", type=int, default=100, help="stop after this many rounds in total")
+    parser.add_argument("--games", type=int, default=64, help="games per round, shared between the scenarios")
+    parser.add_argument("--workers", type=int, default=torch.get_num_threads())
+    parser.add_argument("--channels", type=int, default=64)
+    parser.add_argument("--blocks", type=int, default=6)
+    parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
+    parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
+    parser.add_argument("--batch", type=int, default=256)
+    parser.add_argument("--clip", type=float, default=0.2)
+    parser.add_argument("--entropy", type=float, default=0.01, help="reward for staying undecided, so it keeps exploring")
+    parser.add_argument("--value-weight", type=float, default=0.5)
+    parser.add_argument("--keep-every", type=int, default=10, help="rounds between saved generations")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--evaluate", type=int, metavar="GAMES", help="only play this many games per scenario")
+    parser.add_argument("--best", action="store_true", help="with --evaluate: always take the most likely action")
+    parser.add_argument("--generation", type=Path, help="with --evaluate: this file instead of the latest")
+    args = parser.parse_args()
+
+    latest = args.directory / "latest.pt"
+    pool = ProcessPoolExecutor(args.workers, initializer=start_worker)
+    if args.evaluate:
+        path = str(args.generation or latest)
+        jobs = [(path, 0, s, -1 - n, args.best, False) for n in range(args.evaluate) for s in args.scenarios]
+        for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
+            print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
+        return
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    args.directory.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(args.seed)
+    done, decisions = 0, 0
+    if latest.exists():
+        network, data = load(latest, device)
+        done, decisions = data["round"], data["decisions"]
+    else:
+        network = Network(args.channels, args.blocks).to(device)
+    optimizer = torch.optim.Adam(network.parameters(), lr=args.rate, eps=1e-5)
+    if done:
+        optimizer.load_state_dict(data["optimizer"])
+        for group in optimizer.param_groups:
+            group["lr"] = args.rate
+    else:
+        save(latest, network, optimizer=optimizer.state_dict(), round=0, decisions=0)
+    print(f"{sum(p.numel() for p in network.parameters()):,} parameters, {device}, starting after round {done}", flush=True)
+
+    for number in range(done + 1, args.rounds + 1):
+        random.seed(args.seed * 1_000_003 + number)
+        started = time.monotonic()
+        jobs = [(str(latest), number, args.scenarios[i % len(args.scenarios)], random.getrandbits(48), False, True)
+                for i in range(args.games)]
+        results = play_many(pool, jobs)
+        played = time.monotonic()
+        steps = [s for _, game in results for s in game]
+        decisions += len(steps)
+        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, device),
+               "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
+               "scenarios": summarize([r for r, _ in results])}
+        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions)
+        if number % args.keep_every == 0:
+            save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
+        with open(args.directory / "log.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row), flush=True)
+
+
+if __name__ == "__main__":
+    main()
