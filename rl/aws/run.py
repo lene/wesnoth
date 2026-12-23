@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start one spot machine, run benchmark.py on it, print the result and terminate it.
 
-  aws/run.py c7g.4xlarge --region eu-north-1 --minutes 60 -- --speed-games 40 --win-games 0
+  aws/run.py c7g.4xlarge --region eu-west-3 --minutes 60 -- --speed-games 40 --win-games 0
 
 Needs the AWS CLI and the permissions in aws/iam-policy.json. The machine terminates itself after
 --minutes even if this script is interrupted.
@@ -36,7 +36,7 @@ def console(region, instance):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("type")
-    parser.add_argument("--region", default="eu-north-1")
+    parser.add_argument("--region", default="eu-west-3")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--branch", default="claude/project-thread-isbexi")
     parser.add_argument("--out")
@@ -49,9 +49,15 @@ def main():
     image = max(images, key=lambda i: i["CreationDate"])
     script = (HERE / "machine.sh").read_text().replace("@MINUTES@", str(args.minutes)) \
         .replace("@BRANCH@", args.branch).replace("@ARGUMENTS@", " ".join(args.arguments))
+    # Spot prices differ a lot between the zones of one region.
+    prices = aws(args.region, "describe-spot-price-history", "--instance-types", args.type,
+                 "--product-descriptions", "Linux/UNIX",
+                 "--start-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))["SpotPriceHistory"]
+    cheapest = min(prices, key=lambda p: float(p["SpotPrice"]))
+    print(f"{args.type} in {cheapest['AvailabilityZone']}: ${cheapest['SpotPrice']}/h", file=sys.stderr)
     tags = "Tags=[{Key=project,Value=wesnoth-ai}]"
     started = aws(args.region, "run-instances", "--image-id", image["ImageId"], "--instance-type", args.type,
-                  "--count", "1", "--user-data", script,
+                  "--count", "1", "--placement", f"AvailabilityZone={cheapest['AvailabilityZone']}", "--user-data", script,
                   "--instance-initiated-shutdown-behavior", "terminate",
                   "--instance-market-options", "MarketType=spot,SpotOptions={SpotInstanceType=one-time}",
                   "--block-device-mappings",
@@ -72,7 +78,8 @@ def main():
             if "END" in lines:
                 data = "".join(line[len("RESULT "):] for line in lines if line.startswith("RESULT "))
                 result = json.loads(gzip.decompress(base64.b64decode(data)))
-                result["type"], result["minutes"] = args.type, round((time.time() - begun) / 60, 1)
+                result.update(type=args.type, minutes=round((time.time() - begun) / 60, 1),
+                              zone=cheapest["AvailabilityZone"], dollars_per_hour=float(cheapest["SpotPrice"]))
                 text = json.dumps(result, indent=1)
                 print(text)
                 if args.out:
