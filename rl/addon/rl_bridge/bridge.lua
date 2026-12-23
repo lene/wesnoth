@@ -1,0 +1,236 @@
+-- Messages go out on stdout, one "RL {json}" line each. Replies come in as a Lua table
+-- read from a named pipe; opening the pipe blocks until the policy has answered.
+--   start, map, stats, recruit   context, sent before the first obs that needs it and again when it changes
+--   obs                          asks for an action, unless demo is set
+--   choice                       asks for the number of an option (story choice, other dialog or level-up)
+--   res                          result of the last action
+--   demo                         an action of the built-in AI, taken in the obs just before it
+--   end                          victory or defeat
+--   error                        a bug in this add-on
+local DIR = "~add-ons/rl_bridge/"
+local M = {}
+local settings = wesnoth.dofile(DIR .. "settings.lua")
+local json = wesnoth.require(DIR .. "json.lua")
+local observe = wesnoth.require(DIR .. "observe.lua")
+local count = { lost = 0, killed = 0, levelups = 0, recruited = 0 }
+local sent = {} -- what the policy already knows
+
+local function send(t) std_print("RL " .. json(t)) end
+local function ask(t)
+	send(t)
+	return wesnoth.dofile(DIR .. "pipe.lua")
+end
+
+-- Wesnoth only logs Lua errors and plays on. Report them, so that the Python side can stop.
+local function guarded(f)
+	return function(...)
+		local r = table.pack(xpcall(f, debug.traceback, ...))
+		if not r[1] then
+			send { t = "error", message = tostring(r[2]) }
+			error(r[2], 0)
+		end
+		return table.unpack(r, 2, r.n)
+	end
+end
+
+local function player_sides()
+	if settings.sides then return settings.sides end
+	local out = {}
+	for i, s in ipairs(wesnoth.sides) do
+		if s.controller == "human" then out[#out + 1] = i end
+	end
+	return out
+end
+
+local function is_player(side)
+	for _, n in ipairs(player_sides()) do if n == side then return true end end
+	return false
+end
+
+-- A cheap fingerprint of the things that change unit stats during a turn (level-ups, picked up items).
+local function fingerprint(u, turn, map_no)
+	local f = { turn, map_no, u.type, u.max_hitpoints, u.max_moves }
+	for _, a in ipairs(u.attacks) do f[#f + 1] = a.damage * 100 + a.number end
+	return table.concat(f, "/")
+end
+
+local function send_state(side, extra)
+	if sent.side ~= side then sent = { side = side, units = {}, recruit = {}, map_no = 0 } end
+	local s = wesnoth.sides[side]
+	local map_key = wesnoth.current.map.data .. (s.shroud and s.shroud_data or "")
+	if map_key ~= sent.map_key or sent.map_turn ~= wesnoth.current.turn then
+		local map = observe.map(side)
+		sent.map_key, sent.map_turn = map_key, wesnoth.current.turn
+		local text = json(map)
+		if text ~= sent.map_text then
+			sent.map, sent.map_text, sent.map_no = map, text, sent.map_no + 1
+			send(map)
+		end
+	end
+	for _, u in ipairs(observe.visible_units(side)) do
+		local old = sent.units[u.id] or {}
+		local key = fingerprint(u, wesnoth.current.turn, sent.map_no)
+		if old.key ~= key then
+			local stats = observe.unit_stats(u, sent.map.types)
+			local text = json(stats)
+			if old.text ~= text then
+				stats.t, stats.id = "stats", u.id
+				send(stats)
+			end
+			sent.units[u.id] = { key = key, text = text }
+		end
+	end
+	for _, id in ipairs(s.recruit) do
+		if not sent.recruit[id] then
+			sent.recruit[id] = true
+			local r = observe.recruit_stats(id)
+			r.t, r.type = "recruit", id
+			send(r)
+		end
+	end
+	local obs = observe.state(side, sent.map)
+	if settings.audit then obs.hidden, obs.leaked = observe.count_leaks(side, obs) end
+	for k, v in pairs(extra or {}) do obs[k] = v end
+	send(obs)
+end
+
+-- weapon: number from 1, or nil to let the engine choose
+local function act(ai, a)
+	local kind = a[1]
+	if kind == "move" then return ai.move(a[2], a[3], a[4], a[5])
+	elseif kind == "attack" then return ai.attack(a[2], a[3], a[4], a[5], a[6])
+	elseif kind == "recruit" then return ai.recruit(a[2], a[3], a[4])
+	elseif kind == "recall" then return ai.recall(a[2], a[3], a[4])
+	end
+	error("unknown action " .. tostring(kind))
+end
+
+M.play_turn = guarded(function(ai)
+	local side = wesnoth.current.side
+	while true do
+		send_state(side)
+		local a = wesnoth.dofile(DIR .. "pipe.lua")
+		if a[1] == "end" then return end
+		if settings.delay_ms > 0 then wesnoth.interface.delay(settings.delay_ms) end
+		local ok, res = pcall(act, ai, a)
+		send { t = "res", ok = ok and res.ok, status = ok and res.status or tostring(res) }
+	end
+end)
+
+-- Answers a story choice or another dialog.
+local function decide(choice)
+	choice.t = "choice"
+	-- The built-in AI cannot answer dialogs, so its choices are random.
+	local n = settings.mode == "record" and mathx.random(#choice.options) or ask(choice)[1]
+	if settings.gui then
+		wesnoth.interface.add_chat_message("RL bridge", (choice.message or "") .. " -> " .. choice.options[n])
+	end
+	return n
+end
+
+-- Called by the engine when a unit of ours can level up in more than one way.
+M.choose_advancement = guarded(function(x, y)
+	local u = wesnoth.units.get(x, y)
+	if #u.advances_to < 2 then return u.advances_to[1] or "" end
+	local a = ask { t = "choice", kind = "advancement", unit = u.id, options = u.advances_to }
+	return u.advances_to[a[1]]
+end)
+
+-- Turns the engine's description of an AI action into the form the policy uses.
+local function parse_action(text)
+	local kind = text:match("^(%a+ ?%a*) by side") or text:match("^(%a+)")
+	local n = {}
+	for x, y in text:gmatch("location (%-?%d+),(%-?%d+)") do n[#n + 1] = tonumber(x); n[#n + 1] = tonumber(y) end
+	if kind == "full move" or kind == "partial move" then
+		if n[1] == n[3] and n[2] == n[4] then return nil end -- "stay here", used to end a unit's turn
+		return { "move", n[1], n[2], n[3], n[4] }
+	elseif kind == "attack" then
+		local w = tonumber(text:match("using weapon (%-?%d+)"))
+		return { "attack", n[1], n[2], n[3], n[4], w >= 0 and w + 1 or nil }
+	elseif kind == "recruitment" then
+		return { "recruit", text:match("unit type %[(.-)%]"), n[1], n[2] }
+	elseif kind == "recall" then
+		return { "recall", text:match("unit id %[(.-)%]"), n[1], n[2] }
+	end
+end
+
+local function on(event, action)
+	wesnoth.game_events.add { name = event, id = "rl_" .. event:gsub(" ", "_"), first_time_only = false, action = guarded(action) }
+end
+
+-- Runs when a game starts and when it is loaded.
+M.preload = guarded(function()
+	if settings.mode == "off" then return end
+	for _, result in ipairs { "victory", "defeat" } do
+		on(result, function()
+			send { t = "end", result = result, turn = wesnoth.current.turn, lost = count.lost, killed = count.killed,
+				levelups = count.levelups, recruited = count.recruited }
+		end)
+	end
+	on("die", function()
+		local ctx = wesnoth.current.event_context
+		local u = wesnoth.units.get(ctx.x1, ctx.y1)
+		if not u then return end
+		if is_player(u.side) then
+			count.lost = count.lost + 1
+		else
+			local by = ctx.x2 and wesnoth.units.get(ctx.x2, ctx.y2)
+			if by and is_player(by.side) then count.killed = count.killed + 1 end
+		end
+	end)
+	on("post advance", function()
+		local ctx = wesnoth.current.event_context
+		local u = wesnoth.units.get(ctx.x1, ctx.y1)
+		if u and is_player(u.side) then count.levelups = count.levelups + 1 end
+	end)
+	on("recruit", function()
+		if is_player(wesnoth.current.side) then count.recruited = count.recruited + 1 end
+	end)
+	if settings.mode == "record" then
+		on("ai action", function()
+			local side = wesnoth.current.side
+			if not is_player(side) then return end
+			local data = wml.get_child(wesnoth.current.event_context, "data")
+			local a = parse_action(data.description)
+			if a then
+				send_state(side, { demo = true })
+				send { t = "demo", action = a }
+			end
+		end)
+		on("side turn end", function()
+			if not is_player(wesnoth.current.side) then return end
+			send_state(wesnoth.current.side, { demo = true })
+			send { t = "demo", action = { "end" } }
+		end)
+	end
+	-- Without graphics nobody else can answer dialogs. In the normal UI, a person can when the built-in AI plays.
+	if settings.mode == "policy" or not settings.gui then
+		wesnoth.require(DIR .. "dialogs.lua").hook(decide, guarded, settings.gui)
+	end
+end)
+
+M.init = guarded(function()
+	if settings.mode == "off" then return end
+	local sides = {}
+	for i, s in ipairs(wesnoth.sides) do
+		sides[i] = { side = i, controller = s.controller, fog = s.fog, shroud = s.shroud }
+	end
+	send { t = "start", scenario = wesnoth.scenario.id, name = wesnoth.scenario.name, sides = sides,
+		player_sides = player_sides(), difficulty = wesnoth.scenario.difficulty }
+	for _, n in ipairs(player_sides()) do
+		if settings.mode == "policy" then
+			wesnoth.sides[n]:switch_ai { wml.tag.ai {
+				wml.tag.stage { engine = "lua", name = "rl",
+					code = [[wesnoth.require("~add-ons/rl_bridge/bridge.lua").play_turn(ai)]] },
+				wml.tag.aspect { id = "advancements", wml.tag.facet { engine = "lua",
+					code = [[return wesnoth.require("~add-ons/rl_bridge/bridge.lua").choose_advancement]] } } } }
+		end
+		-- The side must stay "human": victory checks and scenario scripts depend on it.
+		-- proxy_controller needs our engine patch. Without it, type ":droid N on" in the game.
+		if not pcall(function() wesnoth.sides[n].proxy_controller = "ai" end) then
+			wesnoth.interface.add_chat_message("RL bridge", "Type  :droid " .. n .. " on  to hand this side to the program")
+		end
+	end
+end)
+
+return M

@@ -1,0 +1,44 @@
+{
+  "Two_Brothers/01_Rooting_Out_a_Mage": [
+    {"text": "Slay Mordak, the evil mage", "type": "defeat", "units": ["Mordak"]},
+    {"text": "Death of Arvith", "type": "keep_alive", "units": ["Arvith"]}
+  ],
+  "The_South_Guard/01_Born_to_the_Banner": [
+    {"text": "Investigate the river fort", "type": "reach", "item": "gohere"},
+    {"text": "Defeat Urza Mathin", "type": "defeat", "units": ["Urza Mathin"]},
+    {"text": "Death of Deoran", "type": "keep_alive", "units": ["Deoran"]},
+    {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]}
+  ],
+  "Secrets of the Ancients/01_Slipping_Away": [
+    {"text": "Move Ardonna to the signpost", "type": "reach", "units": ["Ardonna"], "item": "signpost"},
+    {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
+  ],
+  "Eastern_Invasion/01_Eastern_Invasion": [
+    {"text": "Survive until turns run out", "type": "survive"},
+    {"text": "Move any unit to the trapdoor just outside your keep \\((\\d+),(\\d+)\\)", "type": "reach", "hex_from_text": true},
+    {"text": "Death of Gweddry or Dacyn", "type": "keep_alive", "units": ["Gweddry", "Dacyn"]}
+  ],
+  "Descent_into_Darkness/01_Saving_Parthyn": [
+    {"text": "Defend the river fort for two nights", "type": "survive"},
+    {"text": "Kill the orcish leader", "type": "defeat", "enemy_leaders": true},
+    {"text": "Orcs reach the outskirts of Parthyn", "type": "block_enemies"},
+    {"text": "Death of Malin Keshar", "type": "keep_alive", "units": ["Malin Keshar"]},
+    {"text": "Death of Dela Keshar", "type": "keep_alive", "units": ["Dela Keshar"]},
+    {"text": "Death of Drogan", "type": "keep_alive", "units": ["Drogan"]}
+  ],
+  "Heir_To_The_Throne/01_The_Elves_Besieged": [
+    {"text": "Move Konrad to the signpost in the northwest", "type": "reach", "units": ["Konrad"], "item": "signpost"},
+    {"text": "Death of Konrad", "type": "keep_alive", "units": ["Konrad"]},
+    {"text": "Death of Delfador", "type": "keep_alive", "units": ["Delfador"]}
+  ],
+  "Dead_Water/01_Invasion": [
+    {"text": "Defeat enemy leader", "type": "defeat", "enemy_leaders": true},
+    {"text": "Death of Kai Krellis", "type": "keep_alive", "units": ["Kai Krellis"]},
+    {"text": "Death of Cylanna", "type": "keep_alive", "units": ["Cylanna"]}
+  ],
+  "Winds_of_Fate/01_The_Hunt": [
+    {"text": "Kill (\\d+) creatures +\\((\\d+) killed so far\\)", "type": "kill_count"},
+    {"text": "Death of Gorlack", "type": "keep_alive", "units": ["Gorlack"]},
+    {"text": "Death of Resha", "type": "keep_alive", "units": ["Resha"]}
+  ]
+}

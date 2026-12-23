@@ -1,0 +1,59 @@
+# Playing Wesnoth from Python
+
+Lets a Python program play the human side of Wesnoth campaign scenarios, without graphics for training or in the
+normal game for watching. Based on Wesnoth 1.18.8. Linux only.
+
+## Build
+
+On Ubuntu 24.04:
+
+    sudo apt-get install cmake ninja-build g++ gettext libboost-all-dev libsdl2-dev libsdl2-image-dev \
+        libsdl2-mixer-dev libvorbis-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev \
+        libcurl4-openssl-dev libssl-dev libreadline-dev
+    git submodule update --init src/modules/lua
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_SERVER=OFF -DENABLE_CAMPAIGN_SERVER=OFF \
+        -DENABLE_TESTS=OFF -DENABLE_NLS=OFF
+    ninja -C build
+
+The Python code needs only the standard library. It uses `build/wesnoth`; set `WESNOTH_EXE` to use another one. It never
+touches your own Wesnoth settings or saves.
+
+## Use
+
+    cd rl
+    python3 play.py Two_Brothers/01_Rooting_Out_a_Mage                      # random moves, no graphics
+    python3 play.py Two_Brothers/01_Rooting_Out_a_Mage --gui --delay 300    # watch in the normal game
+    python3 play.py Two_Brothers/01_Rooting_Out_a_Mage --record out.jsonl   # record the built-in AI
+    python3 play.py --watch replay.gz                                       # watch a saved replay
+    python3 check.py --games 100 --out /tmp/check                           # many games, checked for hidden-unit leaks
+    python3 -m unittest discover -s tests
+
+`wesnoth_rl/random_policy.py` is the smallest example of a policy: it gets a request and returns an action.
+
+## How it works
+
+The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It then waits for the answer on a named pipe.
+`wesnoth_rl/game.py` is the other end; `bridge.lua` lists the messages.
+
+- **Observation:** terrain, items and labels on the map, visible units, reachable hexes, possible attacks, gold, recruits,
+  recall list, villages, time of day and fog. Unit stats come separately and only when they change.
+- **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
+  Objectives not listed there arrive with type "unknown".
+- **Choices:** story choices, other dialogs and level-ups arrive as a list of options.
+- **Recordings:** each action of the built-in AI is preceded by what the side could see at that moment.
+
+## Changes to the engine
+
+- `src/scripting/lua_team.cpp`: `proxy_controller` lets an AI play a side that still counts as human. If the side were
+  set to "ai", Wesnoth would report wins as defeats.
+- `src/ai/actions.cpp`: an "ai action" event before each AI action, for the recordings.
+- `src/actions/advancement.cpp`: such a side chooses its own level-ups instead of always getting the first option.
+- `src/game_initialization/playcampaign.cpp`: without graphics, replays are saved after defeats too.
+
+## Known gaps
+
+- Later scenarios started directly lack the veterans and gold a player would bring.
+- Right-click menu actions that some scenarios add are not available to the program.
+- When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
+- `--seed` only fixes the random policy. Wesnoth's own dice still differ between games.
+- Recruit options come without movement costs, defense or resistances. Those are known once a unit is on the map.
