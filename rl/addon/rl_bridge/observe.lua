@@ -75,6 +75,23 @@ function M.recruit_stats(id)
 		advances_to = ut.advances_to, attacks = attacks_of(ut) }
 end
 
+-- What the side can recruit: its own list, plus what single leaders can recruit in addition.
+-- With several leaders, the game can refuse a type that another leader offers.
+function M.recruits(side)
+	local out, seen = {}, {}
+	local function add(list)
+		for _, id in ipairs(list) do
+			if not seen[id] then
+				seen[id] = true
+				out[#out + 1] = id
+			end
+		end
+	end
+	add(wesnoth.sides[side].recruit)
+	for _, u in ipairs(wesnoth.units.find_on_map { side = side, canrecruit = true }) do add(u.extra_recruit) end
+	return out
+end
+
 local function statuses(u)
 	local out = {}
 	for _, s in ipairs { "poisoned", "slowed", "petrified", "uncovered", "unhealable" } do
@@ -174,7 +191,7 @@ function M.state(side, map)
 	local at = own[1]
 	local tod = wesnoth.schedule.get_time_of_day(at and { at.x, at.y } or { 1, 1 })
 	return { t = "obs", side = side, turn = wesnoth.current.turn, max_turns = wesnoth.scenario.turns,
-		gold = s.gold, income = s.net_income, recruits = s.recruit, objectives = s.objectives,
+		gold = s.gold, income = s.net_income, recruits = M.recruits(side), objectives = s.objectives,
 		tod = tod.id, lawful_bonus = tod.lawful_bonus, units = units, attacks = attacks, recall = recall,
 		recruit_hexes = recruit_hexes(side, own, occupied, map.types, map.terrain),
 		villages = villages, fog = fog }

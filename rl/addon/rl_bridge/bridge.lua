@@ -80,7 +80,7 @@ local function send_state(side, extra)
 			sent.units[u.id] = { key = key, text = text }
 		end
 	end
-	for _, id in ipairs(s.recruit) do
+	for _, id in ipairs(observe.recruits(side)) do
 		if not sent.recruit[id] then
 			sent.recruit[id] = true
 			local r = observe.recruit_stats(id)
