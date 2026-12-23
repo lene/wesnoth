@@ -55,7 +55,10 @@ def main():
                  "--start-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))["SpotPriceHistory"]
     cheapest = min(prices, key=lambda p: float(p["SpotPrice"]))
     print(f"{args.type} in {cheapest['AvailabilityZone']}: ${cheapest['SpotPrice']}/h", file=sys.stderr)
-    tags = "Tags=[{Key=project,Value=wesnoth-ai}]"
+    # The access policy requires the project tag. Everything AWS creates for the machine gets both tags.
+    tags = "Tags=[{Key=wesnoth,Value=1},{Key=project,Value=wesnoth-ai}]"
+    tagged = [f"ResourceType={kind},{tags}"
+              for kind in ("instance", "volume", "network-interface", "spot-instances-request")]
     started = aws(args.region, "run-instances", "--image-id", image["ImageId"], "--instance-type", args.type,
                   "--count", "1", "--placement", f"AvailabilityZone={cheapest['AvailabilityZone']}", "--user-data", script,
                   "--instance-initiated-shutdown-behavior", "terminate",
@@ -63,7 +66,7 @@ def main():
                   "--block-device-mappings",
                   json.dumps([{"DeviceName": image["RootDeviceName"],
                                "Ebs": {"VolumeSize": 30, "VolumeType": "gp3", "DeleteOnTermination": True}}]),
-                  "--tag-specifications", f"ResourceType=instance,{tags}", f"ResourceType=volume,{tags}")
+                  "--tag-specifications", *tagged)
     instance = started["Instances"][0]["InstanceId"]
     print("started", instance, file=sys.stderr, flush=True)
     begun, seen = time.time(), 0
