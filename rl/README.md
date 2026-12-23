@@ -5,8 +5,9 @@ normal game for watching. Based on Wesnoth 1.18.8. Linux only.
 
 ## Build
 
-On Ubuntu 24.04:
+Run all of these from the top folder of the repository, not from `rl`. On Ubuntu 24.04:
 
+    git checkout claude/project-thread-isbexi
     sudo apt-get install cmake ninja-build g++ gettext libboost-all-dev libsdl2-dev libsdl2-image-dev \
         libsdl2-mixer-dev libvorbis-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev \
         libcurl4-openssl-dev libssl-dev libreadline-dev
@@ -15,10 +16,15 @@ On Ubuntu 24.04:
         -DENABLE_TESTS=OFF -DENABLE_NLS=OFF
     ninja -C build
 
+This leaves the game in `build/wesnoth`. If you see "does not appear to contain CMakeLists.txt", you are in the wrong
+folder.
+
 The Python code needs only the standard library. It uses `build/wesnoth`; set `WESNOTH_EXE` to use another one. It never
 touches your own Wesnoth settings or saves.
 
 ## Use
+
+From the top folder of the repository:
 
     cd rl
     python3 play.py Two_Brothers/01_Rooting_Out_a_Mage                      # random moves, no graphics
