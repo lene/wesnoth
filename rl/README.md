@@ -19,7 +19,11 @@ Run all of these from the top folder of the repository, not from `rl`. On Ubuntu
 This leaves the game in `build/wesnoth`. If you see "does not appear to contain CMakeLists.txt", you are in the wrong
 folder.
 
-The Python code needs only the standard library. It uses `build/wesnoth`; set `WESNOTH_EXE` to use another one. It never
+Playing needs only Python's standard library. Training, and playing with a trained network, need PyTorch:
+
+    python3 -m venv ~/wesnoth-venv && ~/wesnoth-venv/bin/pip install numpy torch
+
+The Python code uses `build/wesnoth`; set `WESNOTH_EXE` to use another one. It never
 touches your own Wesnoth settings or saves.
 
 ## Use
@@ -37,6 +41,16 @@ From the top folder of the repository:
 
 `wesnoth_rl/random_policy.py` is the smallest example of a policy: it gets a request and returns an action.
 
+### Training
+
+Use the Python that has PyTorch:
+
+    python3 train.py out/tiny --scenarios RL_Test/rl_tiny --rounds 120      # stops and continues without losing progress
+    python3 train.py out/tiny --evaluate 200                                # win rate of the latest network
+    python3 play.py RL_Test/rl_tiny --policy out/tiny/latest.pt --gui       # watch it play
+
+`RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.
+
 `aws/run.py` runs `benchmark.py` on one AWS spot machine and terminates it afterwards. `aws/iam-policy.json` holds the
 permissions it needs.
 
@@ -50,6 +64,9 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
   Objectives not listed there arrive with type "unknown".
 - **Choices:** story choices, other dialogs and level-ups arrive as a list of options.
+- **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,
+  never by name. `wesnoth_rl/network.py` scores every legal action.
+- **Learning:** `train.py` uses PPO. The reward is winning or losing, plus changes in progress towards the goal.
 - **Recordings:** each action of the built-in AI is preceded by what the side could see at that moment.
 
 ## Changes to the engine
@@ -65,5 +82,6 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - Later scenarios started directly lack the veterans and gold a player would bring.
 - Right-click menu actions that some scenarios add are not available to the program.
 - When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
+- The network does not learn story choices and level-ups yet. It picks those at random.
 - `--seed` only fixes the random policy. Wesnoth's own dice still differ between games.
 - Recruit options come without movement costs, defense or resistances. Those are known once a unit is on the map.
