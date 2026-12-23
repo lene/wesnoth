@@ -41,6 +41,9 @@
 #include "actions/attack.hpp"
 #include "actions/create.hpp"
 #include "attack_prediction.hpp"
+#include "game_events/entity_location.hpp"
+#include "game_events/manager.hpp"
+#include "game_events/pump.hpp"
 #include "preferences/game.hpp"
 #include "log.hpp"
 #include "map/map.hpp"
@@ -97,6 +100,13 @@ void action_result::execute()
 	init_for_execution();
 	check_before();
 	if (is_success()){
+		// Lets add-ons record what an AI does. Read-only: handlers must not change the game state.
+		if(!resources::simulation_ && resources::game_events) {
+			config description;
+			description["description"] = do_describe();
+			resources::game_events->pump().fire("ai action", game_events::entity_location::null_entity,
+				game_events::entity_location::null_entity, description);
+		}
 		try {
 			do_execute();
 		} catch (const return_to_play_side_exception&) {
@@ -624,7 +634,9 @@ std::string recall_result::do_describe() const
 	s << "recall by side ";
 	s << get_side();
 	s << " of unit id ["<<unit_id_;
-	if (where_ != map_location::null_location()){
+	if (location_checked_){
+		s << "] on location "<<recall_location_;
+	} else if (where_ != map_location::null_location()){
 		s << "] on location "<<where_;
 	} else {
 		s << "] on any suitable location";
@@ -775,7 +787,9 @@ std::string recruit_result::do_describe() const
 	s << "recruitment by side ";
 	s << get_side();
 	s << " of unit type ["<<unit_name_;
-	if (where_ != map_location::null_location()){
+	if (location_checked_){
+		s << "] on location "<<recruit_location_;
+	} else if (where_ != map_location::null_location()){
 		s << "] on location "<<where_;
 	} else {
 		s << "] on any suitable location";

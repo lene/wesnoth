@@ -190,6 +190,12 @@ static int impl_side_set(lua_State *L)
 	modify_tstring_attrib("user_team_name", t.change_team(t.team_name(), value));
 	modify_string_attrib("team_name", t.change_team(value, t.user_team_name()));
 	modify_string_attrib("controller", t.change_controller_by_wml(value));
+	// "ai": an AI plays this human side, like the :droid command. The side still counts as human.
+	modify_string_attrib("proxy_controller", {
+		if(auto proxy = side_proxy_controller::get_enum(value)) {
+			t.change_proxy(*proxy);
+		}
+	});
 	modify_string_attrib("color", {
 		t.set_color(value);
 		reinit_flag_for_team(t);

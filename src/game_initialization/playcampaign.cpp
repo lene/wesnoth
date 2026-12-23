@@ -187,6 +187,10 @@ level_result::type campaign_controller::play_game()
 		// If 'any human side received victory' we do the Save-management options
 		// Otherwise we are done now
 		if(!end_level.proceed_to_next_level) {
+			// Without graphics nobody can press "Save Replay" after a defeat.
+			if(video::headless() && preferences::save_replays() && end_level.replay_save) {
+				savegame::replay_savegame(state_, preferences::save_compression_format()).save_game_automatic();
+			}
 			return res;
 		}
 

@@ -206,7 +206,8 @@ namespace
 			{
 				res = advance_unit_dialog(loc_);
 			}
-			else if(is_current_side && (t.is_local_ai() || t.is_network_ai() || t.is_empty()))
+			else if((is_current_side && (t.is_local_ai() || t.is_network_ai() || t.is_empty()))
+				|| (!is_mp && t.is_local_human() && t.is_droid()))
 			{
 				res = randomness::generator->get_random_int(0, nb_options_-1);
 
