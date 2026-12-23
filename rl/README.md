@@ -54,6 +54,20 @@ Use the Python that has PyTorch:
 `aws/run.py` runs `benchmark.py` on one AWS spot machine and terminates it afterwards. `aws/iam-policy.json` holds the
 permissions it needs.
 
+### Training on AWS
+
+`aws/infrastructure.yaml` is a CloudFormation template for region eu-west-3. It creates a bucket for the progress and an
+Auto Scaling group that replaces the machine when AWS takes it back. Then:
+
+    aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120
+    aws/group.py status --log 2000
+    aws/group.py fetch out/tiny
+    aws/group.py stop
+
+Limits on the cost: at most one machine, spot only, at most $0.20 per hour, and AWS stops the group two days after the
+start at the latest. `aws/worker.py`, which runs on the machine, stops the group earlier when training is finished, after
+three starts in a row without a finished round, and when no end date is set.
+
 ## How it works
 
 The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It then waits for the answer on a named pipe.

@@ -1,0 +1,176 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Wesnoth AI training. One spot machine that is replaced when AWS takes it back, and a bucket for its progress.
+  Creating this starts no machine. Delete the stack to remove everything except the bucket.
+
+Parameters:
+  User:
+    Type: String
+    Default: wesnoth-ai
+    Description: Existing IAM user that starts and stops training. It gets the permissions in UserPermissions below.
+
+Resources:
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain  # deleting the stack must not delete trained networks
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: remove-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
+      Tags:
+        - {Key: wesnoth, Value: "1"}
+        - {Key: project, Value: wesnoth-ai}
+
+  Group:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: wesnoth-ai
+      # Safeguard: never more than one machine, and none until training is started.
+      MinSize: "0"
+      MaxSize: "1"
+      DesiredCapacity: "0"
+      AvailabilityZones: [eu-west-3a, eu-west-3b, eu-west-3c]
+      HealthCheckType: EC2
+      MixedInstancesPolicy:
+        InstancesDistribution:
+          # Safeguard: spot machines only, and never above this price per hour. Above it, training waits.
+          OnDemandBaseCapacity: 0
+          OnDemandPercentageAboveBaseCapacity: 0
+          SpotAllocationStrategy: price-capacity-optimized
+          SpotMaxPrice: "0.20"
+        LaunchTemplate:
+          LaunchTemplateSpecification:
+            LaunchTemplateId: !Ref Template
+            Version: !GetAtt Template.LatestVersionNumber
+          Overrides:
+            - InstanceType: c7g.4xlarge
+      Tags:
+        - {Key: wesnoth, Value: "1", PropagateAtLaunch: false}  # the launch template tags the machines
+        - {Key: project, Value: wesnoth-ai, PropagateAtLaunch: false}
+        - {Key: bucket, Value: !Ref Bucket, PropagateAtLaunch: false}
+
+  Template:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
+      LaunchTemplateData:
+        ImageId: "{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id}}"
+        InstanceType: c7g.4xlarge
+        IamInstanceProfile: {Arn: !GetAtt MachineProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required}
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: {VolumeSize: 30, VolumeType: gp3, DeleteOnTermination: true}
+        TagSpecifications:
+          - {ResourceType: instance, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+          - {ResourceType: volume, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+          - {ResourceType: network-interface, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # What to train, and with which branch of the code, is in run.json in the bucket.
+            exec > /var/log/wesnoth-ai.log 2>&1
+            export HOME=/root DEBIAN_FRONTEND=noninteractive AWS_DEFAULT_REGION=${AWS::Region}
+            export BUCKET=${Bucket} GROUP=wesnoth-ai
+            for try in 1 2 3 4 5; do apt-get update && apt-get install -y git python3-venv && break; sleep 20; done
+            python3 -m venv /opt/venv && /opt/venv/bin/pip install -q boto3
+            /opt/venv/bin/python - > /tmp/branch <<'END'
+            import boto3, json, os
+            body = boto3.client("s3").get_object(Bucket=os.environ["BUCKET"], Key="run.json")["Body"]
+            print(json.load(body)["branch"])
+            END
+            git clone --depth 1 --branch "$(cat /tmp/branch)" https://github.com/lene/wesnoth /opt/wesnoth
+            cd /opt/wesnoth/rl && /opt/venv/bin/python aws/worker.py
+            # The worker stops the group itself. If it could not even run, do it here, but not when AWS takes the
+            # machine back: then the group should start another one.
+            if [ $? = 1 ] && [ "$(systemctl is-system-running)" != stopping ]; then
+              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="wesnoth-ai", DesiredCapacity=0)'
+            fi
+
+  MachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: What a Wesnoth AI training machine may do
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: "sts:AssumeRole"}
+      Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
+      Policies:
+        - PolicyName: training
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SaveAndLoadProgress
+                Effect: Allow
+                Action: ["s3:GetObject", "s3:PutObject"]
+                Resource: !Sub "${Bucket.Arn}/*"
+              - Sid: SeeWhatIsSaved
+                Effect: Allow
+                Action: "s3:ListBucket"
+                Resource: !GetAtt Bucket.Arn
+              - Sid: StopTheGroup  # size 0 or 1, because MaxSize is 1
+                Effect: Allow
+                Action: "autoscaling:SetDesiredCapacity"
+                Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+              - Sid: Look
+                Effect: Allow
+                Action: ["autoscaling:DescribeScheduledActions", "ec2:DescribeInstances"]
+                Resource: "*"
+              - Sid: TagOwnSpotRequest
+                Effect: Allow
+                Action: "ec2:CreateTags"
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:spot-instances-request/*"
+                Condition:
+                  "ForAllValues:StringEquals": {"aws:TagKeys": [wesnoth, project]}
+
+  MachineProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref MachineRole]
+
+  UserPermissions:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Start and stop Wesnoth AI training and read its results
+      Users: [!Ref User]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadAndWriteTheBucket
+            Effect: Allow
+            Action: ["s3:GetObject", "s3:PutObject"]
+            Resource: !Sub "${Bucket.Arn}/*"
+          - Sid: ListTheBucket
+            Effect: Allow
+            Action: "s3:ListBucket"
+            Resource: !GetAtt Bucket.Arn
+          - Sid: LookAtGroups
+            Effect: Allow
+            Action: "autoscaling:Describe*"
+            Resource: "*"
+          - Sid: StartAndStop  # cannot change the maximum size, the price limit or the machine type
+            Effect: Allow
+            Action: "autoscaling:SetDesiredCapacity"
+            Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+          - Sid: SetTheEndDate  # a scheduled change cannot allow more than one machine either
+            Effect: Allow
+            Action: "autoscaling:PutScheduledUpdateGroupAction"
+            Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+            Condition:
+              NumericLessThanEqualsIfExists: {"autoscaling:MaxSize": "1", "autoscaling:MinSize": "0"}
+
+Outputs:
+  BucketName:
+    Value: !Ref Bucket

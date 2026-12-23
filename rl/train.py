@@ -184,6 +184,11 @@ def main():
         optimizer.load_state_dict(data["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = args.rate
+        log = args.directory / "log.jsonl"
+        if log.exists():  # an interrupted run can have logged a round that latest.pt does not have
+            rows = [line for line in log.read_text().splitlines(True)
+                    if line.endswith("\n") and json.loads(line)["round"] <= done]
+            log.write_text("".join(rows))
     else:
         save(latest, network, optimizer=optimizer.state_dict(), round=0, decisions=0)
     print(f"{sum(p.numel() for p in network.parameters()):,} parameters, {device}, starting after round {done}", flush=True)
