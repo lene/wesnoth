@@ -161,6 +161,8 @@ end
 -- Runs when a game starts and when it is loaded.
 M.preload = guarded(function()
 	if settings.mode == "off" then return end
+	-- Scenarios pause for effect, for example after highlighting a hex. Nobody is watching.
+	if not settings.gui then wesnoth.interface.delay = function() end end
 	for _, result in ipairs { "victory", "defeat" } do
 		on(result, function()
 			send { t = "end", result = result, turn = wesnoth.current.turn, lost = count.lost, killed = count.killed,

@@ -26,9 +26,13 @@ touches your own Wesnoth settings or saves.
     python3 play.py Two_Brothers/01_Rooting_Out_a_Mage --record out.jsonl   # record the built-in AI
     python3 play.py --watch replay.gz                                       # watch a saved replay
     python3 check.py --games 100 --out /tmp/check                           # many games, checked for hidden-unit leaks
+    python3 benchmark.py --out result.json                                  # speed, and how often the built-in AI wins
     python3 -m unittest discover -s tests
 
 `wesnoth_rl/random_policy.py` is the smallest example of a policy: it gets a request and returns an action.
+
+`aws/run.py` runs `benchmark.py` on one AWS spot machine and terminates it afterwards. `aws/iam-policy.json` holds the
+permissions it needs.
 
 ## How it works
 

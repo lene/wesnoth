@@ -1,0 +1,70 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LookOnly",
+      "Effect": "Allow",
+      "Action": ["ec2:Describe*", "ec2:GetConsoleOutput", "servicequotas:Get*", "servicequotas:List*"],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": ["eu-north-1", "eu-west-3"]}}
+    },
+    {
+      "Sid": "StartOnlyTheseSpotMachines",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": ["eu-north-1", "eu-west-3"],
+          "ec2:InstanceType": ["c7g.4xlarge", "g4dn.xlarge"],
+          "ec2:InstanceMarketType": "spot",
+          "aws:RequestTag/project": "wesnoth-ai"
+        }
+      }
+    },
+    {
+      "Sid": "SmallDisksOnly",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestedRegion": ["eu-north-1", "eu-west-3"]},
+        "NumericLessThanEquals": {"ec2:VolumeSize": "60"}
+      }
+    },
+    {
+      "Sid": "PartsNeededToStart",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:*::image/*",
+        "arn:aws:ec2:*:*:subnet/*",
+        "arn:aws:ec2:*:*:network-interface/*",
+        "arn:aws:ec2:*:*:security-group/*",
+        "arn:aws:ec2:*:*:spot-instances-request/*"
+      ],
+      "Condition": {"StringEquals": {"aws:RequestedRegion": ["eu-north-1", "eu-west-3"]}}
+    },
+    {
+      "Sid": "TagWhileStarting",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "*",
+      "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}
+    },
+    {
+      "Sid": "StopOnlyOurMachines",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {"StringEquals": {"ec2:ResourceTag/project": "wesnoth-ai"}}
+    },
+    {
+      "Sid": "AllowSpotInThisAccount",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::*:role/aws-service-role/spot.amazonaws.com/*",
+      "Condition": {"StringEquals": {"iam:AWSServiceName": "spot.amazonaws.com"}}
+    }
+  ]
+}
