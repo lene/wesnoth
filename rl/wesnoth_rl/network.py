@@ -49,6 +49,7 @@ class Network(nn.Module):
     def __init__(self, channels=64, blocks=6):
         super().__init__()
         self.config = {"channels": channels, "blocks": blocks}
+        self.half_precision = False  # faster learning on processors and graphics cards that support bfloat16
         self.stem = HexConv(len(PLANES), channels)
         self.general = nn.Linear(len(GLOBALS), channels)
         self.blocks = nn.ModuleList(Block(channels) for _ in range(blocks))
@@ -63,10 +64,11 @@ class Network(nn.Module):
     def forward(self, batch):
         """Returns the log-probability of each legal action (all positions one after another) and each position's value."""
         board = batch["planes"][:, PLANE["on_board"]:PLANE["on_board"] + 1]
-        x = (self.stem(batch["planes"]) + self.general(batch["globals"])[:, :, None, None]) * board
-        for block in self.blocks:
-            x = block(x, board)
-        x = F.relu(x)
+        with torch.autocast(board.device.type, torch.bfloat16, enabled=self.half_precision):
+            x = (self.stem(batch["planes"]) + self.general(batch["globals"])[:, :, None, None]) * board
+            for block in self.blocks:
+                x = block(x, board)
+        x = F.relu(x.float())
         whole = summary(x, board)
         hexes, owner = x.flatten(2).transpose(1, 2), batch["owner"]
         score = self.score(torch.cat([hexes[owner, batch["sources"]], hexes[owner, batch["targets"]], whole[owner],
