@@ -39,6 +39,7 @@ def main():
     parser.add_argument("--region", default="eu-west-3")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--branch", default="claude/project-thread-isbexi")
+    parser.add_argument("--zone", help="such as eu-west-3a; default is the cheapest one")
     parser.add_argument("--out")
     parser.add_argument("arguments", nargs="*", help="for benchmark.py")
     args = parser.parse_args()
@@ -53,6 +54,7 @@ def main():
     prices = aws(args.region, "describe-spot-price-history", "--instance-types", args.type,
                  "--product-descriptions", "Linux/UNIX",
                  "--start-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))["SpotPriceHistory"]
+    prices = [p for p in prices if args.zone in (None, p["AvailabilityZone"])]
     cheapest = min(prices, key=lambda p: float(p["SpotPrice"]))
     print(f"{args.type} in {cheapest['AvailabilityZone']}: ${cheapest['SpotPrice']}/h", file=sys.stderr)
     # The access policy requires the project tag. Everything AWS creates for the machine gets both tags.
@@ -90,6 +92,9 @@ def main():
                 return
             if any(line.startswith("FAILED") for line in lines):
                 raise SystemExit("\n".join(lines))
+            state = aws(args.region, "describe-instances", "--instance-ids", instance)["Reservations"][0]["Instances"][0]
+            if state["State"]["Name"] not in ("pending", "running"):
+                raise SystemExit(f"machine is gone: {state.get('StateReason', {}).get('Message')}")
         raise SystemExit("no result in time")
     finally:
         aws(args.region, "terminate-instances", "--instance-ids", instance)
