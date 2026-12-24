@@ -28,10 +28,14 @@ def record_game(scenario, path, **options):
 def examples(path):
     """Yields (what the side saw, game, action of the built-in AI) for each decision of a recorded game."""
     game, seen, scenario = SimpleNamespace(map=None, unit_stats={}, recruit_stats={}), None, None
+    attack = None  # one that did not say which weapon; the next message does
     with gzip.open(path, "rt") as f:
         for line in f:
             message = json.loads(line)
             kind = message["t"]
+            if attack:
+                yield seen, game, attack + ((message["number"],) if kind == "weapon" else ())
+                attack = None
             if kind == "scenario":
                 scenario = message["scenario"]
             elif kind == "map":
@@ -44,7 +48,11 @@ def examples(path):
                 message["goals"] = current_goals(scenario, message, game.map)
                 seen = message
             elif kind == "demo":
-                yield seen, game, tuple(message["action"])
+                action = tuple(message["action"])
+                if action[0] == "attack" and len(action) == 5:
+                    attack = action
+                else:
+                    yield seen, game, action
 
 
 def outcome(path):

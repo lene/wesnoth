@@ -5,6 +5,7 @@
 --   choice                       asks for the number of an option (story choice, other dialog or level-up)
 --   res                          result of the last action
 --   demo                         an action of the built-in AI, taken in the obs just before it
+--   weapon                       the weapon used in the attack just before, if the demo left it open
 --   end                          victory or defeat
 --   error                        a bug in this add-on
 local DIR = "~add-ons/rl_bridge/"
@@ -198,6 +199,7 @@ M.preload = guarded(function()
 		if is_player(wesnoth.current.side) then count.recruited = count.recruited + 1 end
 	end)
 	if settings.mode == "record" then
+		local weapon_missing = false
 		on("ai action", function()
 			local side = wesnoth.current.side
 			if not is_player(side) then return end
@@ -206,6 +208,20 @@ M.preload = guarded(function()
 			if a then
 				send_state(side, { demo = true })
 				send { t = "demo", action = a }
+				weapon_missing = a[1] == "attack" and not a[6]
+			end
+		end)
+		-- The built-in AI usually leaves the choice of weapon to the engine, which makes it just before the attack.
+		on("attack", function()
+			local ctx = wesnoth.current.event_context
+			if not weapon_missing or not is_player(wesnoth.current.side) then return end
+			weapon_missing = false
+			local u, used = wesnoth.units.get(ctx.x1, ctx.y1), wml.get_child(ctx, "weapon")
+			for i, w in ipairs(u.attacks) do
+				if w.name == used.name and w.range == used.range and w.type == used.type then
+					send { t = "weapon", number = i }
+					return
+				end
 			end
 		end)
 		on("side turn end", function()
