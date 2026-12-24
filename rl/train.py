@@ -3,6 +3,7 @@
 
   train.py out/tiny --scenarios RL_Test/rl_tiny --rounds 100     continues where it stopped if out/tiny exists
   train.py out/tiny --evaluate 200                               win rate of the latest network
+  train.py out/new --start out/imitation/latest.pt --progress 0  starts from a network that imitate.py trained
 
 Each round, several processes play whole games with the current network, then the network learns from them.
 The directory gets latest.pt (network and optimizer), generation-*.pt every few rounds, and log.jsonl.
@@ -35,7 +36,7 @@ def start_worker():
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
-    path, version, scenario, seed, best, learn = job
+    path, version, scenario, seed, best, learn, weight = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
@@ -44,7 +45,7 @@ def play(job):
     try:
         with Game(*scenario.split("/")) as game:
             while (request := game.next_request()) is not None:
-                potential = progress(request, game) if request["t"] == "obs" else None
+                potential = weight * progress(request, game) if request["t"] == "obs" else None
                 game.reply(policy(request, game))
                 if len(record) > len(potentials):
                     potentials.append(potential)
@@ -148,6 +149,12 @@ def main():
     parser.add_argument("--workers", type=int, default=torch.get_num_threads())
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
+    parser.add_argument("--start", type=Path, help="begin a new training with this network")
+    parser.add_argument("--sharpness", type=float, help="with --start: above 1, likely actions become even more likely")
+    parser.add_argument("--progress", type=float, default=1.0,
+                        help="weight of the reward for progress. Use 0 after imitate.py: that network already expects "
+                             "only the outcome, and can tell from the position how well it is doing")
+    parser.add_argument("--half-precision", action="store_true", help="learn faster on processors with bfloat16")
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
     parser.add_argument("--batch", type=int, default=256)
@@ -165,7 +172,7 @@ def main():
     pool = ProcessPoolExecutor(args.workers, initializer=start_worker)
     if args.evaluate:
         path = str(args.generation or latest)
-        jobs = [(path, 0, s, -1 - n, args.best, False) for n in range(args.evaluate) for s in args.scenarios]
+        jobs = [(path, 0, s, -1 - n, args.best, False, 0) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -179,6 +186,11 @@ def main():
         done, decisions = data["round"], data["decisions"]
     else:
         network = Network(args.channels, args.blocks).to(device)
+        if args.start:
+            old, _ = load(args.start, device)
+            network = Network(**{**old.config, "sharpness": args.sharpness or old.sharpness}).to(device)
+            network.load_state_dict(old.state_dict())
+    network.half_precision = args.half_precision
     optimizer = torch.optim.Adam(network.parameters(), lr=args.rate, eps=1e-5)
     if done:
         if "optimizer" in data:
@@ -197,7 +209,7 @@ def main():
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
         started = time.monotonic()
-        jobs = [(str(latest), number, args.scenarios[i % len(args.scenarios)], random.getrandbits(48), False, True)
+        jobs = [(str(latest), number, args.scenarios[i % len(args.scenarios)], random.getrandbits(48), False, True, args.progress)
                 for i in range(args.games)]
         results = play_many(pool, jobs)
         played = time.monotonic()

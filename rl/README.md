@@ -53,6 +53,8 @@ To start from a copy of the built-in AI instead of from nothing:
 
     python3 record.py out/recordings --games 1000                           # the built-in AI plays the training scenarios
     python3 imitate.py out/imitation out/recordings                         # learn to predict its moves
+    python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 --half-precision \
+        --rate 1e-4 --entropy 0.003 --games 192 --passes 2 --batch 512 --scenarios Two_Brothers/01_Rooting_Out_a_Mage
 
 `RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.
 
@@ -65,6 +67,7 @@ permissions it needs.
 Auto Scaling group that replaces the machine when AWS takes it back. Then:
 
     aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120
+    aws/group.py start better --network out/better/latest.pt -- --progress 0 ...  # goes on from a network made here
     aws/group.py status --log 2000
     aws/group.py fetch out/tiny
     aws/group.py stop

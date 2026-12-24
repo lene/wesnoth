@@ -46,9 +46,11 @@ def summary(x, board):
 
 
 class Network(nn.Module):
-    def __init__(self, channels=64, blocks=6):
+    def __init__(self, channels=64, blocks=6, sharpness=1.0):
         super().__init__()
-        self.config = {"channels": channels, "blocks": blocks}
+        """`sharpness`: above 1, likely actions become even more likely."""
+        self.config = {"channels": channels, "blocks": blocks, "sharpness": sharpness}
+        self.sharpness = sharpness
         self.half_precision = False  # faster learning on processors and graphics cards that support bfloat16
         self.stem = HexConv(len(PLANES), channels)
         self.general = nn.Linear(len(GLOBALS), channels)
@@ -75,7 +77,7 @@ class Network(nn.Module):
                                       self.kind(batch["kinds"]), batch["features"]], 1)).squeeze(1)
         # A unit with 40 places to go should not get 40 times the attention of one that can only attack: at first,
         # every (unit, kind of action) is equally likely.
-        score = score - torch.log(batch["groups"])
+        score = self.sharpness * (score - torch.log(batch["groups"]))
         value = self.value(torch.cat([whole, batch["globals"]], 1)).squeeze(1)
         return log_softmax(score, owner, len(whole)), torch.tanh(value)
 
