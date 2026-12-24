@@ -11,8 +11,10 @@ The directory gets latest.pt (network and optimizer), generation-*.pt every few 
 import argparse
 import json
 import math
+import pickle
 import random
 import time
+import zlib
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -33,6 +35,15 @@ def start_worker():
     torch.set_num_threads(1)  # the processes share the cores between them
 
 
+def pack(position):
+    """Most numbers in a position are zero, so this takes a small part of the memory."""
+    return zlib.compress(pickle.dumps(position, pickle.HIGHEST_PROTOCOL), 1)
+
+
+def unpack(data):
+    return pickle.loads(zlib.decompress(data))
+
+
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
@@ -49,7 +60,7 @@ def play(job):
                 game.reply(policy(request, game))
                 if len(record) > len(potentials):
                     potentials.append(potential)
-                    record[-1] = record[-1][1:]  # the raw observation is no longer needed
+                    record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
@@ -73,41 +84,66 @@ def credit(values, potentials, outcome):
     return advantages, advantages + np.array(values, np.float32)
 
 
-def learn(network, optimizer, steps, args, device):
-    """Several passes over the decisions of this round. Returns averages for the log."""
+def gradient(job):
+    """The gradient of the loss for some decisions, summed over them, and sums for the log."""
+    network, weights, half_precision, steps, args = job
+    if isinstance(network, dict):  # in another process, only its shape and weights arrive
+        network = Network(**network)
+        torch.nn.utils.vector_to_parameters(torch.from_numpy(weights), network.parameters())
+        network.half_precision = half_precision
+    device = next(network.parameters()).device
+    network.zero_grad()
+    batch = collate([unpack(s[0]) for s in steps], device)
+    chosen, before, advantage, target = (
+        torch.tensor([s[i] for s in steps], device=device, dtype=torch.int64 if i == 1 else torch.float32)
+        for i in range(1, 5))
+    logp, value = network(batch)
+    counts = torch.bincount(batch["owner"], minlength=len(steps))
+    now = logp[torch.cumsum(counts, 0) - counts + chosen]
+    ratio = torch.exp(now - before)
+    gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).sum()
+    error = torch.nn.functional.mse_loss(value, target, reduction="sum")
+    entropy = -(logp.exp() * logp).sum()
+    (-gain + args.value_weight * error - args.entropy * entropy).backward()
+    found = torch.cat([p.grad.flatten() for p in network.parameters()])
+    return found.cpu().numpy(), {"value_error": error.item(), "entropy": entropy.item(),
+                                 "drift": (before - now).sum().item()}
+
+
+def learn(network, optimizer, steps, args, pool=None):
+    """Several passes over the decisions of this round. Returns averages for the log. With a pool, its processes share
+    the work: on processors, that is faster than one process with many threads."""
     advantages = np.array([s[3] for s in steps])
     mean, spread = advantages.mean(), advantages.std() + 1e-6
-    totals, batches = Counter(), 0
-    network.train()
+    steps = [(*s[:3], (s[3] - mean) / spread, s[4]) for s in steps]
+    totals, seen = Counter(), 0
+    parameters = list(network.parameters())
     for _ in range(args.passes):
         random.shuffle(steps)
         for start in range(0, len(steps), args.batch):
             part = steps[start:start + args.batch]
-            batch = collate([s[0] for s in part], device)
-            chosen = torch.tensor([s[1] for s in part], device=device)
-            before = torch.tensor([s[2] for s in part], device=device)
-            advantage = torch.tensor([(s[3] - mean) / spread for s in part], device=device, dtype=torch.float32)
-            target = torch.tensor([s[4] for s in part], device=device, dtype=torch.float32)
-            logp, value = network(batch)
-            counts = torch.bincount(batch["owner"], minlength=len(part))
-            now = logp[torch.cumsum(counts, 0) - counts + chosen]
-            ratio = torch.exp(now - before)
-            gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).mean()
-            error = torch.nn.functional.mse_loss(value, target)
-            entropy = -torch.zeros(len(part), device=device).index_add(0, batch["owner"], logp.exp() * logp).mean()
-            loss = -gain + args.value_weight * error - args.entropy * entropy
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(network.parameters(), 0.5)
+            if pool:
+                weights = torch.nn.utils.parameters_to_vector(parameters).detach().numpy()
+                size = math.ceil(len(part) / args.workers)
+                size = min(size, 32)  # small enough for the processor's cache
+                results = list(pool.map(gradient, [(network.config, weights, network.half_precision, part[i:i + size], args)
+                                                   for i in range(0, len(part), size)]))
+            else:
+                results = [gradient((network, None, None, part, args))]
+            whole = torch.from_numpy(sum(r[0] for r in results) / len(part)).to(parameters[0].device)
+            position = 0
+            for p in parameters:
+                p.grad = whole[position:position + p.numel()].view_as(p).clone()
+                position += p.numel()
+            torch.nn.utils.clip_grad_norm_(parameters, 0.5)
             optimizer.step()
-            with torch.no_grad():
-                drift = (before - now).mean().item()
-            for name, x in (("value_error", error), ("entropy", entropy), ("drift", drift)):
-                totals[name] += float(torch.as_tensor(x).detach())
-            batches += 1
+            for _, numbers in results:
+                totals.update(numbers)
+            seen += len(part)
+            drift = sum(numbers["drift"] for _, numbers in results) / len(part)
         if drift > 0.05:  # the policy has moved far from the one that played: stop reusing these games
             break
-    return {k: round(v / batches, 4) for k, v in totals.items()}
+    return {k: round(v / seen, 4) for k, v in totals.items()}
 
 
 def summarize(rows):
@@ -215,7 +251,7 @@ def main():
         played = time.monotonic()
         steps = [s for _, game in results for s in game]
         decisions += len(steps)
-        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, device),
+        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, pool if device == "cpu" else None),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
                "scenarios": summarize([r for r, _ in results])}
         save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions)

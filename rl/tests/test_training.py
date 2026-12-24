@@ -1,14 +1,17 @@
 """Checks of the network and the training code. Needs PyTorch and a built Wesnoth."""
+import random
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit  # noqa: E402
+from train import DISCOUNT, credit, learn, pack, start_worker  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
@@ -104,6 +107,25 @@ class NetworkTest(unittest.TestCase):
         self.assertAlmostEqual(float(logp.exp().sum()), 1, places=5)
         np.testing.assert_allclose(logp.exp().numpy() * position.groups, 1 / 5, rtol=1e-4)  # end, move, 3 recruits
         self.assertEqual(float(value), 0)
+
+
+class LearnTest(unittest.TestCase):
+    def test_several_processes_learn_the_same_as_one(self):
+        old, record = positions("RL_Test/rl_tiny", 40)
+        args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=2, batch=16, workers=3)
+        steps = [(pack(r[1]), r[2], r[3], i % 5 - 2.0, i % 3 - 1.0) for i, r in enumerate(record)]
+        results = []
+        with ProcessPoolExecutor(3, initializer=start_worker) as pool:
+            for used in (None, pool):
+                network = Network(**old.config)
+                network.load_state_dict(old.state_dict())
+                random.seed(1)
+                numbers = learn(network, torch.optim.SGD(network.parameters(), 0.1), steps, args, used)
+                results.append((numbers, torch.nn.utils.parameters_to_vector(network.parameters())))
+        for name in ("value_error", "entropy", "drift"):
+            self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
+        torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
+        self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
 
 
 class CreditTest(unittest.TestCase):
