@@ -53,7 +53,7 @@ To start from a copy of the built-in AI instead of from nothing:
 
     python3 record.py out/recordings --games 1000                           # the built-in AI plays the training scenarios
     python3 imitate.py out/imitation out/recordings                         # learn to predict its moves
-    python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 --half-precision \
+    python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 \
         --rate 1e-4 --entropy 0.003 --games 192 --passes 2 --batch 512 --scenarios Two_Brothers/01_Rooting_Out_a_Mage
 
 `RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.

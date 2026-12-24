@@ -190,7 +190,7 @@ def main():
     parser.add_argument("--progress", type=float, default=1.0,
                         help="weight of the reward for progress. Use 0 after imitate.py: that network already expects "
                              "only the outcome, and can tell from the position how well it is doing")
-    parser.add_argument("--half-precision", action="store_true", help="learn faster on processors with bfloat16")
+    parser.add_argument("--half-precision", action="store_true", help="learn faster on some processors with bfloat16 (AMX), but far slower on AWS Graviton")
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
     parser.add_argument("--batch", type=int, default=256)
