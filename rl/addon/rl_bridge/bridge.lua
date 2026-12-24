@@ -101,6 +101,7 @@ local function act(ai, a)
 	elseif kind == "attack" then return ai.attack(a[2], a[3], a[4], a[5], a[6])
 	elseif kind == "recruit" then return ai.recruit(a[2], a[3], a[4])
 	elseif kind == "recall" then return ai.recall(a[2], a[3], a[4])
+	elseif kind == "stop" then return ai.stopunit_moves(a[2], a[3])
 	end
 	error("unknown action " .. tostring(kind))
 end
@@ -136,14 +137,22 @@ M.choose_advancement = guarded(function(x, y)
 	return u.advances_to[a[1]]
 end)
 
+-- The built-in AI also "stops" units that have no moves left. That is no decision.
+local function stay(x, y)
+	local u = wesnoth.units.get(x, y)
+	return u and u.moves > 0 and { "stop", x, y } or nil
+end
+
 -- Turns the engine's description of an AI action into the form the policy uses.
 local function parse_action(text)
-	local kind = text:match("^(%a+ ?%a*) by side") or text:match("^(%a+)")
+	local kind = text:match("^ *(%a+ ?%a*) by side") or text:match("^ *(%a+)")
 	local n = {}
 	for x, y in text:gmatch("location (%-?%d+),(%-?%d+)") do n[#n + 1] = tonumber(x); n[#n + 1] = tonumber(y) end
 	if kind == "full move" or kind == "partial move" then
-		if n[1] == n[3] and n[2] == n[4] then return nil end -- "stay here", used to end a unit's turn
+		if n[1] == n[3] and n[2] == n[4] then return stay(n[1], n[2]) end
 		return { "move", n[1], n[2], n[3], n[4] }
+	elseif kind == "stopunit" then
+		return text:find("remove movement") and stay(n[1], n[2]) or nil
 	elseif kind == "attack" then
 		local w = tonumber(text:match("using weapon (%-?%d+)"))
 		return { "attack", n[1], n[2], n[3], n[4], w >= 0 and w + 1 or nil }

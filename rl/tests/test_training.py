@@ -49,10 +49,14 @@ class GameTest(unittest.TestCase):
             hero = next(u for u in request["units"] if u["id"] == "Hero")
             near = set(neighbours(hero["x"], hero["y"]))
             self.assertLessEqual(near, {tuple(h) for h in hero["reach"]})  # all free and passable at the start
-            self.assertEqual(len(actions), 1 + len(hero["reach"]) + 3 * len(request["recruit_hexes"]))
+            self.assertEqual(len(actions), 2 + len(hero["reach"]) + 3 * len(request["recruit_hexes"]))
             self.assertEqual(encoded.planes[(PLANE["leader"], *cell(hero["x"], hero["y"]))], 1)
             self.assertEqual(encoded.planes[PLANE["on_board"]].sum(), game.map["w"] * game.map["h"])
             self.assertEqual(encoded.planes[PLANE["goal_defeat"]].sum(), 1)
+            game.reply(("stop", hero["x"], hero["y"]))
+            after = game.next_request()
+            self.assertTrue(game.last_result["ok"])
+            self.assertEqual([u["reach"] for u in after["units"] if u["id"] == "Hero"], [[]])
             # A refused action is not offered again.
             self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
             self.assertGreaterEqual(Progress()(request, game), 0)

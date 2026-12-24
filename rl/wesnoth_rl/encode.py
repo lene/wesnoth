@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
-KINDS = ["end", "move", "attack", "recruit", "recall"]
+KINDS = ["end", "move", "attack", "recruit", "recall", "stop"]
 IMPASSABLE = 6  # movement costs are cut off here
 
 PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healing", "village_own", "village_not_own",
@@ -219,6 +219,15 @@ def encode(request, game, banned=()):
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
         far = min((distance(*here, *h) for h in wins), default=0)
+        if u["moves"] > 0:
+            # Staying put is one of the places a unit can choose. It keeps the unit from being offered moves again.
+            on_keep = bool(u["leader"] and types.get(here_code, {}).get("keep"))
+            add(("move", here), ("stop", *here), here, here)
+            feature("move_defense", s["defense"].get(here_code, 0) / 100)
+            feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(*here)) / 3)
+            feature("move_healing", (types.get(here_code, {}).get("healing") or 0) / 8)
+            feature("move_from_keep", on_keep)
+            feature("move_to_keep", on_keep)
         for x, y in u["reach"]:
             if (x, y) == here:
                 continue

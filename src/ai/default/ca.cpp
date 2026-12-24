@@ -24,6 +24,9 @@
 #include "ai/composite/engine.hpp"
 #include "ai/composite/rca.hpp"
 #include "ai/composite/stage.hpp"
+#include "game_events/entity_location.hpp"
+#include "game_events/manager.hpp"
+#include "game_events/pump.hpp"
 #include "game_board.hpp"
 #include "game_data.hpp"
 #include "log.hpp"
@@ -1684,6 +1687,15 @@ void leader_shares_keep_phase::execute()
 					LOG_AI_TESTING_AI_DEFAULT << get_name() << "::execute not ok";
 				}
 			}
+		}
+		// This bypasses the AI's actions, so tell add-ons that record what an AI does (see action_result::execute).
+		if(resources::game_events) {
+			config description;
+			description["description"] = "stopunit by side " + std::to_string(get_side())
+				+ " : remove movement from unit on location " + std::to_string(ai_leader->get_location().wml_x())
+				+ "," + std::to_string(ai_leader->get_location().wml_y());
+			resources::game_events->pump().fire("ai action", game_events::entity_location::null_entity,
+				game_events::entity_location::null_entity, description);
 		}
 		ai_leader->remove_movement_ai();
 	}

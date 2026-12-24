@@ -184,7 +184,7 @@ class Game:
 
     def reply(self, action):
         """`action` is ("move", x1, y1, x2, y2), ("attack", x1, y1, x2, y2[, weapon]), ("recruit", type, x, y),
-        ("recall", unit id, x, y) or ("end",); for a choice, the number of the option, from 1."""
+        ("recall", unit id, x, y), ("stop", x, y) to end the moves of one unit, or ("end",); for a choice, the number of the option, from 1."""
         if not self._waiting:
             raise GameError("nothing to reply to")
         self._waiting = False

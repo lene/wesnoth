@@ -49,6 +49,11 @@ Use the Python that has PyTorch:
     python3 train.py out/tiny --evaluate 200                                # win rate of the latest network
     python3 play.py RL_Test/rl_tiny --policy out/tiny/latest.pt --gui       # watch it play
 
+To start from a copy of the built-in AI instead of from nothing:
+
+    python3 record.py out/recordings --games 1000                           # the built-in AI plays the training scenarios
+    python3 imitate.py out/imitation out/recordings                         # learn to predict its moves
+
 `RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.
 
 `aws/run.py` runs `benchmark.py` on one AWS spot machine and terminates it afterwards. `aws/iam-policy.json` holds the
@@ -87,7 +92,7 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 
 - `src/scripting/lua_team.cpp`: `proxy_controller` lets an AI play a side that still counts as human. If the side were
   set to "ai", Wesnoth would report wins as defeats.
-- `src/ai/actions.cpp`: an "ai action" event before each AI action, for the recordings.
+- `src/ai/actions.cpp`, `src/ai/default/ca.cpp`: an "ai action" event before each AI action, for the recordings.
 - `src/actions/advancement.cpp`: such a side chooses its own level-ups instead of always getting the first option.
 - `src/game_initialization/playcampaign.cpp`: without graphics, replays are saved after defeats too.
 

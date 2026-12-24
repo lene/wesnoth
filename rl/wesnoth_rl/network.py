@@ -109,7 +109,7 @@ def collate(positions, device="cpu"):
 def save(path, network, **extra):
     """Written under another name first, so that an interruption cannot leave half a file."""
     path = str(path)
-    torch.save({"config": network.config, "planes": PLANES, "globals": GLOBALS, "features": FEATURES,
+    torch.save({"config": network.config, "planes": PLANES, "globals": GLOBALS, "features": FEATURES, "kinds": KINDS,
                 "weights": network.state_dict(), **extra}, path + ".new")
     os.replace(path + ".new", path)
 
@@ -117,7 +117,7 @@ def save(path, network, **extra):
 def load(path, device="cpu"):
     """Returns (network, everything that was saved)."""
     data = torch.load(path, map_location=device, weights_only=True)
-    if (data["planes"], data["globals"], data["features"]) != (PLANES, GLOBALS, FEATURES):
+    if [data.get(k) for k in ("planes", "globals", "features", "kinds")] != [PLANES, GLOBALS, FEATURES, KINDS]:
         raise ValueError(f"{path} was trained with other inputs than this version of the code uses")
     network = Network(**data["config"]).to(device)
     network.load_state_dict(data["weights"])
