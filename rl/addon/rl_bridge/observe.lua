@@ -128,8 +128,34 @@ local function recruit_hexes(side, own, occupied, types, rows)
 	return out
 end
 
+-- What the attack window shows before an attack: the weapon that is already selected, then for each weapon the chance to
+-- kill, the chance to die, and the average damage dealt and taken. The selection follows battle_context::better_combat.
+local function odds(u, enemy)
+	local function round(v) return math.floor(v * 1000 + 0.5) / 1000 end
+	local out, best = { 1 }, nil
+	for i, attack in ipairs(u.attacks) do
+		local us, them = wesnoth.simulate_combat(u, i, enemy)
+		local kill, death = them.hp_chance[0], us.hp_chance[0]
+		local function poison(c) return c.poisoned > 0 and (c.poisoned - c.hp_chance[0]) * wesnoth.game_config.poison_amount or 0 end
+		local new = { kill - death / 2,
+			(us.average_hp - poison(us)) / 2 - (them.average_hp - poison(them)), -them.average_hp }
+		if attack.attack_weight > 0 then
+			local better = not best
+			if best then
+				local a, b = new[1] - best[1], new[2] - best[2]
+				if math.abs(a) > 0.01 then better = a > 0
+				elseif math.abs(b) > 0.01 then better = b > 0
+				else better = new[3] > best[3] end
+			end
+			if better then out[1], best = i, new end
+		end
+		out[i + 1] = { round(kill), round(death), round(enemy.hitpoints - them.average_hp), round(u.hitpoints - us.average_hp) }
+	end
+	return out
+end
+
 function M.state(side, map)
-	local s, units, attacks = wesnoth.sides[side], {}, {}
+	local s, units, attacks, chances = wesnoth.sides[side], {}, {}, {}
 	local vis = M.visible_units(side)
 	local enemy_at, occupied, own = {}, {}, {}
 	for _, u in ipairs(vis) do
@@ -155,7 +181,10 @@ function M.state(side, map)
 			if u.attacks_left > 0 and #u.attacks > 0 then
 				for _, a in ipairs { wesnoth.map.get_adjacent_hexes(u.x, u.y) } do
 					local e = enemy_at[a[1] * 1000 + a[2]]
-					if e then attacks[#attacks + 1] = { u.x, u.y, e.x, e.y } end
+					if e then
+						attacks[#attacks + 1] = { u.x, u.y, e.x, e.y }
+						chances[#attacks] = odds(u, e)
+					end
 				end
 			end
 		end
@@ -192,7 +221,7 @@ function M.state(side, map)
 	local tod = wesnoth.schedule.get_time_of_day(at and { at.x, at.y } or { 1, 1 })
 	return { t = "obs", side = side, turn = wesnoth.current.turn, max_turns = wesnoth.scenario.turns,
 		gold = s.gold, income = s.net_income, recruits = M.recruits(side), objectives = s.objectives,
-		tod = tod.id, lawful_bonus = tod.lawful_bonus, units = units, attacks = attacks, recall = recall,
+		tod = tod.id, lawful_bonus = tod.lawful_bonus, units = units, attacks = attacks, odds = chances, recall = recall,
 		recruit_hexes = recruit_hexes(side, own, occupied, map.types, map.terrain),
 		villages = villages, fog = fog }
 end

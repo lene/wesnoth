@@ -1,5 +1,6 @@
 """Checks of the network and the training code. Needs PyTorch and a built Wesnoth."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,9 +10,9 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import DISCOUNT, credit  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
+from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
-from wesnoth_rl.network import HexConv, Network, collate  # noqa: E402
+from wesnoth_rl.network import HexConv, Network, collate, load, save  # noqa: E402
 
 
 def positions(scenario, count):
@@ -76,6 +77,24 @@ class NetworkTest(unittest.TestCase):
             alone = [network(collate([p])) for p in mixed]
         torch.testing.assert_close(together, torch.cat([a[0] for a in alone]), atol=1e-4, rtol=1e-4)
         torch.testing.assert_close(values, torch.cat([a[1] for a in alone]), atol=1e-4, rtol=1e-4)
+
+    def test_network_from_before_a_feature_existed_plays_the_same(self):
+        new = FEATURE["attack_suggested"]
+        network, record = positions("RL_Test/rl_tiny", 12)
+        batch = collate([r[1] for r in record])
+        torch.nn.init.normal_(network.score[-1].weight)
+        with torch.no_grad():
+            network.score[0].weight[:, new - len(FEATURES)] = 0
+        with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
+            path = f"{tmp}/old.pt"
+            save(path, network)
+            data = torch.load(path, weights_only=True)
+            keep = [i for i in range(network.score[0].in_features) if i != network.score[0].in_features - len(FEATURES) + new]
+            data["weights"]["score.0.weight"] = data["weights"]["score.0.weight"][:, keep]
+            data["features"] = [f for f in FEATURES if f != "attack_suggested"]
+            torch.save(data, path)
+            old = load(path)[0]
+            self.assertTrue(torch.equal(network(batch)[0], old(batch)[0]))
 
     def test_probabilities_start_equal_per_unit_and_kind(self):
         _, record = positions("RL_Test/rl_tiny", 1)

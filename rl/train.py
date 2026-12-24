@@ -181,9 +181,10 @@ def main():
         network = Network(args.channels, args.blocks).to(device)
     optimizer = torch.optim.Adam(network.parameters(), lr=args.rate, eps=1e-5)
     if done:
-        optimizer.load_state_dict(data["optimizer"])
-        for group in optimizer.param_groups:
-            group["lr"] = args.rate
+        if "optimizer" in data:
+            optimizer.load_state_dict(data["optimizer"])
+            for group in optimizer.param_groups:
+                group["lr"] = args.rate
         log = args.directory / "log.jsonl"
         if log.exists():  # an interrupted run can have logged a round that latest.pt does not have
             rows = [line for line in log.read_text().splitlines(True)

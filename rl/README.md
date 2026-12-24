@@ -78,7 +78,7 @@ three starts in a row without a finished round, and when no end date is set.
 The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It then waits for the answer on a named pipe.
 `wesnoth_rl/game.py` is the other end; `bridge.lua` lists the messages.
 
-- **Observation:** terrain, items and labels on the map, visible units, reachable hexes, possible attacks, gold, recruits,
+- **Observation:** terrain, items and labels on the map, visible units, reachable hexes, possible attacks with the odds that the attack window shows, gold, recruits,
   recall list, villages, time of day and fog. Unit stats come separately and only when they change.
 - **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
   Objectives not listed there arrive with type "unknown".

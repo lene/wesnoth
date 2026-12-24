@@ -26,7 +26,8 @@ GLOBALS = ["turn", "turns_left", "gold", "income", "lawful_bonus", "own_units", 
 FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near", "move_closer", "move_healing",
              "move_from_keep", "move_to_keep",
              "attack_damage", "attack_kill", "attack_received", "attack_death", "attack_on_goal", "attack_ranged",
-             "attack_no_answer",
+             "attack_no_answer", "attack_suggested", "attack_kill_chance", "attack_death_chance", "attack_dealt",
+             "attack_taken",
              "unit_cost", "unit_gold_left", "unit_hp", "unit_moves", "unit_level", "unit_melee", "unit_ranged"]
             + ["unit_deals_" + d for d in DAMAGE_TYPES])
 FEATURE = {name: i for i, name in enumerate(FEATURES)}
@@ -244,7 +245,7 @@ def encode(request, game, banned=()):
             if u["leader"]:
                 feature("move_from_keep", bool(types.get(here_code, {}).get("keep")))
                 feature("move_to_keep", bool(info.get("keep")))
-    for x1, y1, x2, y2 in request["attacks"]:
+    for (x1, y1, x2, y2), (suggested, *odds) in zip(request["attacks"], request["odds"]):
         u, enemy = at[x1, y1], at[x2, y2]
         s, es = stats[u["id"]], stats[enemy["id"]]
         code, enemy_code = board["terrain"][y1 - 1][x1 - 1], board["terrain"][y2 - 1][x2 - 1]
@@ -260,6 +261,12 @@ def encode(request, game, banned=()):
             feature("attack_on_goal", enemy["id"] in defeat)
             feature("attack_ranged", attack["range"] == "ranged")
             feature("attack_no_answer", not answers)
+            kill, death, damage, taken = odds[number - 1]
+            feature("attack_suggested", number == suggested)
+            feature("attack_kill_chance", kill)
+            feature("attack_death_chance", death)
+            feature("attack_dealt", damage / 20)
+            feature("attack_taken", taken / 20)
 
     def new_unit(action, s, hp, price):
         x, y = action[2:]

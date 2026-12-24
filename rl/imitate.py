@@ -141,7 +141,7 @@ def main():
         network = Network(args.channels, args.blocks)
     network.half_precision = True
     optimizer = torch.optim.AdamW(network.parameters(), lr=args.rate, weight_decay=1e-4)
-    if data:
+    if data and "optimizer" in data:
         optimizer.load_state_dict(data["optimizer"])
 
     rng, tests = random.Random(0), {}

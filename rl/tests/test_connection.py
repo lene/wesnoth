@@ -16,7 +16,7 @@ def units(request):
     return {u["id"]: u for u in request["units"]}
 
 
-def finish(game, request):
+def finish(game, request, odds=None):
     """Attack Foe with the veteran until Foe is dead, then keep ending turns."""
     advancement = None
     while request is not None:
@@ -29,6 +29,8 @@ def finish(game, request):
                     and foe and a[2:] == [foe["x"], foe["y"]]]
             around = [h for h in (veteran or {}).get("reach", []) if foe and max(abs(h[0] - foe["x"]), abs(h[1] - foe["y"])) == 1]
             if near:
+                if odds is not None:
+                    odds.append((veteran["hp"], foe["hp"], request["odds"][request["attacks"].index(near[0])]))
                 game.reply(("attack", *near[0], 1))
             elif around:
                 game.reply(("move", veteran["x"], veteran["y"], *around[0]))
@@ -66,7 +68,14 @@ class ConnectionTest(unittest.TestCase):
             obs = game.next_request()
             self.assertFalse(game.last_result["ok"])  # refused, and the game goes on
 
-            advancement = finish(game, obs)
+            odds = []
+            advancement = finish(game, obs, odds)
+            for hp, foe_hp, (suggested, *weapons) in odds:
+                self.assertIn(suggested, (1, 2))
+                self.assertEqual(len(weapons), 2)
+                for kill, death, dealt, taken in weapons:
+                    self.assertTrue(0 <= kill <= 1 and 0 <= death <= 1 and 0 < dealt <= foe_hp and 0 <= taken <= hp)
+            self.assertTrue(odds)
             self.assertEqual(advancement["kind"], "advancement")
             self.assertEqual(game.result["result"], "victory")
             self.assertEqual(game.result["levelups"], 1)

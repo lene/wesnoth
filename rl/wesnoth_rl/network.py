@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .encode import FEATURES, GLOBALS, KINDS, PLANE, PLANES
+from .encode import FEATURE, FEATURES, GLOBALS, KINDS, PLANE, PLANES
 
 
 class HexConv(nn.Conv2d):
@@ -117,6 +117,15 @@ def save(path, network, **extra):
 def load(path, device="cpu"):
     """Returns (network, everything that was saved)."""
     data = torch.load(path, map_location=device, weights_only=True)
+    if data.get("features") != FEATURES and set(data.get("features", [])) < set(FEATURES):
+        # Saved before some features existed: it plays as before if it gives the new ones no weight.
+        old = data["weights"]["score.0.weight"]
+        rest = old.shape[1] - len(data["features"])
+        new = old.new_zeros(old.shape[0], rest + len(FEATURES))
+        new[:, :rest] = old[:, :rest]
+        new[:, [rest + FEATURE[f] for f in data["features"]]] = old[:, rest:]
+        data["weights"]["score.0.weight"], data["features"] = new, FEATURES
+        data.pop("optimizer", None)  # it belongs to the old size
     if [data.get(k) for k in ("planes", "globals", "features", "kinds")] != [PLANES, GLOBALS, FEATURES, KINDS]:
         raise ValueError(f"{path} was trained with other inputs than this version of the code uses")
     network = Network(**data["config"]).to(device)
