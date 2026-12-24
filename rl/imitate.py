@@ -37,15 +37,16 @@ def find_games(directory):
     return dict(sorted(games.items()))
 
 
-def positions(path, won):
-    """(position, right actions, kind, how the game ended, discounted to this moment)"""
+def positions(path, won, weight=1.0):
+    """(position, right actions, kind, how the game ended, discounted to this moment, weight for learning the value)"""
     found = list(encoded_examples(path))
-    return [(*e, (1 if won else -1) * DISCOUNT ** (len(found) - 1 - i)) for i, e in enumerate(found) if e[1]]
+    return [(*e, (1 if won else -1) * DISCOUNT ** (len(found) - 1 - i), weight) for i, e in enumerate(found) if e[1]]
 
 
 class Batches(torch.utils.data.IterableDataset):
     """Batches from one scenario at a time, so that maps have one size. All scenarios come equally often.
-    Won games are picked more often than lost ones, because their moves are more worth copying."""
+    Won games are picked more often than lost ones, because their moves are more worth copying. The weights undo this
+    for the value, which would otherwise expect too many wins."""
 
     def __init__(self, games, size, seed, prefer_won):
         self.games, self.size, self.seed, self.prefer_won = games, size, seed, prefer_won
@@ -58,8 +59,12 @@ class Batches(torch.utils.data.IterableDataset):
             for scenario in rng.sample(list(self.games), len(self.games)):
                 pools, buffer = self.games[scenario], waiting[scenario]
                 while len(buffer) < 6 * self.size:  # mixes positions of several games
-                    won = pools["won"] and (not pools["lost"] or rng.random() < self.prefer_won)
-                    buffer += positions(*rng.choice(pools["won" if won else "lost"]))
+                    weight, pool = 1.0, "won" if pools["won"] else "lost"
+                    if pools["won"] and pools["lost"]:
+                        pool = "won" if rng.random() < self.prefer_won else "lost"
+                        share = len(pools[pool]) / (len(pools["won"]) + len(pools["lost"]))
+                        weight = share / (self.prefer_won if pool == "won" else 1 - self.prefer_won)
+                    buffer += positions(*rng.choice(pools[pool]), weight)
                 rng.shuffle(buffer)
                 yield pack(buffer[:self.size])
                 del buffer[:self.size]
@@ -68,12 +73,13 @@ class Batches(torch.utils.data.IterableDataset):
 def pack(examples):
     batch = collate([e[0] for e in examples])
     count, right, owner = 0, [], []
-    for i, (position, numbers, _, _) in enumerate(examples):
+    for i, (position, numbers, *_) in enumerate(examples):
         right += [count + n for n in numbers]
         owner += [i] * len(numbers)
         count += len(position.kinds)
     batch["right"], batch["right_owner"] = torch.tensor(right), torch.tensor(owner)
     batch["ends"] = torch.tensor([e[3] for e in examples], dtype=torch.float32)
+    batch["value_weights"] = torch.tensor([e[4] for e in examples], dtype=torch.float32)
     batch["names"] = [e[2] for e in examples]
     return batch
 
@@ -86,7 +92,7 @@ def losses(network, batch):
     p = torch.zeros(n).index_add(0, batch["right_owner"], logp[batch["right"]].exp())
     best = torch.full((n,), -torch.inf).scatter_reduce(0, batch["owner"], logp.detach(), "amax")
     best_right = torch.full((n,), -torch.inf).scatter_reduce(0, batch["right_owner"], logp.detach()[batch["right"]], "amax")
-    return -torch.log(p + 1e-9), (value - batch["ends"]) ** 2, best_right >= best
+    return -torch.log(p + 1e-9), batch["value_weights"] * (value - batch["ends"]) ** 2, best_right >= best
 
 
 @torch.no_grad()
