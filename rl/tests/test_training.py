@@ -15,7 +15,7 @@ from train import DISCOUNT, credit, learn, pack, start_worker  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
-from wesnoth_rl.network import HexConv, Network, collate, load, save  # noqa: E402
+from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
 
 def positions(scenario, count):
@@ -36,7 +36,9 @@ class HexTest(unittest.TestCase):
         for x, y in ((4, 4), (5, 4)):
             plane = torch.zeros(1, 1, 12, 8)
             plane[(0, 0, *cell(x, y))] = 1
-            seen = {tuple(h) for h in torch.nonzero(conv(plane)[0, 0] > 0.5).tolist()}
+            hexes = Hexes(torch.ones(1, 12, 8, dtype=torch.bool))
+            result = conv(hexes.pick(plane), hexes).view(12, 8)
+            seen = {tuple(h) for h in torch.nonzero(result > 0.5).tolist()}
             self.assertEqual(seen, {cell(*h) for h in neighbours(x, y) + [(x, y)]})
 
     def test_distance(self):
