@@ -91,6 +91,11 @@ bool select_campaign(saved_game& state, jump_to_campaign_info jump_to_campaign)
 			}
 
 			create_eng.set_current_level(std::distance(campaigns.begin(), campaign));
+
+			// --campaign-difficulty was read but never used
+			if(jump_to_campaign.difficulty != -1) {
+				difficulty = create_eng.select_campaign_difficulty(jump_to_campaign.difficulty);
+			}
 		}
 
 		state.classification().random_mode = random_mode;

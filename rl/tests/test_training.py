@@ -11,9 +11,11 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit, learn, next_level, pack, start_worker, starts  # noqa: E402
+from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
+                   starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
+from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode  # noqa: E402
+from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
@@ -45,6 +47,10 @@ class HexTest(unittest.TestCase):
         self.assertTrue(all(distance(x, y, *h) == 1 for x, y in ((4, 4), (5, 4)) for h in neighbours(x, y)))
         self.assertEqual(distance(1, 1, 5, 1), 4)
         self.assertEqual(distance(3, 2, 3, 9), 7)
+        goals, away = [(2, 3), (7, 9)], distances([(2, 3), (7, 9)], 14, 8)
+        for x in range(1, 9):
+            for y in range(1, 11):
+                self.assertEqual(away[cell(x, y)], min(distance(x, y, *g) for g in goals))
 
 
 class GameTest(unittest.TestCase):
@@ -66,6 +72,43 @@ class GameTest(unittest.TestCase):
             # A refused action is not offered again.
             self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
             self.assertGreaterEqual(Progress()(request, game), 0)
+
+
+class ChoiceTest(unittest.TestCase):
+    def test_options_are_described(self):
+        network, seen = Network(16, 2), {}
+        torch.nn.init.normal_(network.score[-1].weight)
+        policy = LearnedPolicy(network, seed=1, record=(record := []))
+        with Game("RL_Test", "rl_test") as game:
+            while len(seen) < 2 and (request := game.next_request()) is not None:
+                if request["t"] == "choice":
+                    seen[request["kind"]] = encode(request, game), request["options"]
+                    game.reply(policy(request, game))
+                else:
+                    foe, veteran = ({u["id"]: u for u in request["units"]}[i] for i in ("Foe", "Veteran"))
+                    attack = [a for a in request["attacks"] if a[:2] == [veteran["x"], veteran["y"]]]
+                    near = [h for h in veteran["reach"] if tuple(h) in neighbours(foe["x"], foe["y"])]
+                    game.reply(("attack", *attack[0], 1) if attack else
+                               ("move", veteran["x"], veteran["y"], *near[0]) if near else ("end",))
+        self.assertEqual(len(record), len(seen))
+        (story, actions), _ = seen["story"]
+        self.assertEqual(actions, [("choose", 1), ("choose", 2)])
+        self.assertTrue((story.features[0] != story.features[1]).any())
+        (level_up, actions), options = seen["advancement"]
+        self.assertEqual(len(actions), len(options))
+        self.assertTrue((level_up.features[:, FEATURE["option_hp"]] > 0).all())
+        self.assertEqual(level_up.planes[PLANE["own"]].flat[level_up.sources[0]], 1)
+
+    def test_password(self):
+        state = {"t": "obs", "units": [], "side": 1}
+        choice = {"t": "choice", "kind": "story", "options": ["Halibut!", "Swordfish!"], "state": state}
+        rows = []
+
+        def add(_, action, source, target):
+            rows.append({})
+        _add_options(choice, state, Namespace(heard={"the", "password", "is", "swordfish"}), add,
+                     lambda name, value: rows[-1].update({name: value}))
+        self.assertEqual([r["option_heard"] for r in rows], [0, 1])
 
 
 class NetworkTest(unittest.TestCase):
@@ -128,6 +171,25 @@ class LearnTest(unittest.TestCase):
             self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
+
+
+class StartsTest(unittest.TestCase):
+    def test_a_win_makes_a_start_for_the_next_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network, tmp = f"{tmp}/n.pt", Path(tmp)
+            save(network, Network(16, 2))
+            following = ["RL_Test/rl_second"]
+            for seed in range(20):  # the network knows nothing, but the enemy is weak
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp))
+                if row["result"] == "victory":
+                    break
+            self.assertEqual(row["result"], "victory")
+            self.assertEqual(len(steps), row["decisions"])
+            (start,) = find_starts(tmp, following)[following[0]]
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp))
+            self.assertIn(row["result"], ("victory", "defeat"))
+            drop_old_starts(tmp, following, keep=1)
+            self.assertEqual(len(find_starts(tmp, following)), 1)
 
 
 class EasierTest(unittest.TestCase):

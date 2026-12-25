@@ -45,7 +45,7 @@ def examples(path):
             elif kind == "recruit":
                 game.recruit_stats[message["type"]] = message
             elif kind == "obs":
-                message["goals"] = current_goals(scenario, message, game.map)
+                message["goals"] = current_goals(scenario, message, game.map, game.unit_stats)
                 seen = message
             elif kind == "demo":
                 action = tuple(message["action"])

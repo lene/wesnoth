@@ -170,6 +170,12 @@ def load(path, device="cpu"):
         new[:, [rest + FEATURE[f] for f in data["features"]]] = old[:, rest:]
         data["weights"]["score.0.weight"], data["features"] = new, FEATURES
         data.pop("optimizer", None)  # it belongs to the old size
+    if data.get("kinds") != KINDS and data.get("kinds") == KINDS[:len(data.get("kinds", []))]:
+        # Saved before some kinds of actions existed. Kinds are only ever added at the end.
+        old = data["weights"]["kind.weight"]
+        data["weights"]["kind.weight"] = torch.cat([old, old.new_zeros(len(KINDS) - len(old), old.shape[1])])
+        data["kinds"] = KINDS
+        data.pop("optimizer", None)
     if [data.get(k) for k in ("planes", "globals", "features", "kinds")] != [PLANES, GLOBALS, FEATURES, KINDS]:
         raise ValueError(f"{path} was trained with other inputs than this version of the code uses")
     network = Network(**data["config"]).to(device)

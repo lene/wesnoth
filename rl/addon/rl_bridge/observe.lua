@@ -154,7 +154,8 @@ local function odds(u, enemy)
 	return out
 end
 
-function M.state(side, map)
+-- `without_actions` leaves out what the units can do now, for choices that have nothing to do with it.
+function M.state(side, map, without_actions)
 	local s, units, attacks, chances = wesnoth.sides[side], {}, {}, {}
 	local vis = M.visible_units(side)
 	local enemy_at, occupied, own = {}, {}, {}
@@ -172,13 +173,13 @@ function M.state(side, map)
 		if u.side == side then
 			r.moves, r.attacks = u.moves, u.attacks_left
 			r.reach = {}
-			if u.moves > 0 then
+			if u.moves > 0 and not without_actions then
 				-- the viewing side defaults to the unit's own side, so fog is respected
 				for _, h in ipairs(wesnoth.paths.find_reach(u)) do
 					if not occupied[h[1] * 1000 + h[2]] then r.reach[#r.reach + 1] = { h[1], h[2] } end
 				end
 			end
-			if u.attacks_left > 0 and #u.attacks > 0 then
+			if u.attacks_left > 0 and #u.attacks > 0 and not without_actions then
 				for _, a in ipairs { wesnoth.map.get_adjacent_hexes(u.x, u.y) } do
 					local e = enemy_at[a[1] * 1000 + a[2]]
 					if e then
@@ -194,6 +195,7 @@ function M.state(side, map)
 	for _, u in ipairs(wesnoth.units.find_on_recall { side = side }) do
 		recall[#recall + 1] = { id = u.id, name = u.name, type = u.type, level = u.level, hp = u.hitpoints,
 			max_hp = u.max_hitpoints, xp = u.experience, max_xp = u.max_experience,
+			max_moves = u.max_moves, attacks = attacks_of(u),
 			cost = u.recall_cost >= 0 and u.recall_cost or s.recall_cost }
 	end
 	-- The owner of a village is only shown where the side can see it now, or for its own villages.

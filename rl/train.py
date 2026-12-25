@@ -4,6 +4,8 @@
   train.py out/tiny --scenarios RL_Test/rl_tiny --rounds 100     continues where it stopped if out/tiny exists
   train.py out/tiny --evaluate 200                               win rate of the latest network
   train.py out/new --start out/imitation/latest.pt --progress 0  starts from a network that imitate.py trained
+  train.py ... --starts out/starts                               later scenarios begin with the gold and units of earlier
+                                                                 wins, and new wins add to these starts
 
 Each round, several processes play whole games with the current network, then the network learns from them.
 The directory gets latest.pt (network and optimizer), generation-*.pt every few rounds, and log.jsonl.
@@ -14,6 +16,7 @@ import math
 import pickle
 import random
 import time
+import uuid
 import zlib
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -48,21 +51,23 @@ def unpack(data):
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
     policy = LearnedPolicy(_loaded[1], seed, best, record=record)
     row = {"scenario": scenario, "ease": ease}
     try:
-        with Game(*scenario.split("/"), ease=ease) as game:
+        with Game(*scenario.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
             while (request := game.next_request()) is not None:
-                potential = weight * progress(request, game) if request["t"] == "obs" else None
+                potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
                 game.reply(policy(request, game))
                 if len(record) > len(potentials):
                     potentials.append(potential)
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
+            if starts and row["result"] == "victory" and not ease and game.next_scenario():
+                game.save_start(starts / game.key / f"{uuid.uuid4().hex}.gz")
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
@@ -155,6 +160,21 @@ def starts(level, games, rng):
     return [0 if i % 8 == 0 else level if i % 2 else rng.randint(level, 100) for i in range(games)]
 
 
+def find_starts(directory, scenarios):
+    """{scenario: the starts kept for it, the oldest first}"""
+    found = {s: sorted((directory / s).glob("*.gz"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+             for s in scenarios} if directory else {}
+    return {s: paths for s, paths in found.items() if paths}
+
+
+def drop_old_starts(directory, scenarios, keep=200):
+    """The bot should practise with what it brings along now, not with what it had long ago."""
+    for paths in find_starts(directory, scenarios).values():
+        for path in paths[:-keep]:
+            path.unlink()
+            Path(f"{path}.json").unlink(missing_ok=True)
+
+
 def next_level(level, rows):
     """Closer to the real start when the bot wins often enough from the current level, back when it hardly ever does."""
     here = [r["result"] == "victory" for r in rows if r["ease"] == level and r["result"] != "failed"]
@@ -222,16 +242,27 @@ def main():
                         help="start the scenarios in goals/easier.json closer to the goal and move the start back when "
                              "the bot wins at least half of these games")
     parser.add_argument("--ease", type=int, default=0, help="with --evaluate: 0 is the real start, 100 the easiest")
+    parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
+                                                    "by campaign.py. Each game takes a random one. Scenarios without any "
+                                                    "begin as if there had been nothing before")
+    parser.add_argument("--difficulty", type=int, help="from 1, the first in the campaign menu; default: NORMAL. Kept "
+                                                       "starts have the difficulty of the game they come from")
     parser.add_argument("--evaluate", type=int, metavar="GAMES", help="only play this many games per scenario")
     parser.add_argument("--best", action="store_true", help="with --evaluate: always take the most likely action")
     parser.add_argument("--generation", type=Path, help="with --evaluate: this file instead of the latest")
     args = parser.parse_args()
 
     latest = args.directory / "latest.pt"
+    carried = find_starts(args.starts, args.scenarios)
+
+    def start_of(scenario, rng):
+        return rng.choice(carried[scenario]) if scenario in carried else None
+
     pool = ProcessPoolExecutor(args.workers, initializer=start_worker)
     if args.evaluate:
         path = str(args.generation or latest)
-        jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if s in EASIER else 0) for n in range(args.evaluate) for s in args.scenarios]
+        jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if s in EASIER else 0,
+                 args.difficulty, start_of(s, random.Random(n)), None) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -269,9 +300,11 @@ def main():
 
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
+        carried = find_starts(args.starts, args.scenarios)
         started = time.monotonic()
         share = math.ceil(args.games / len(args.scenarios))
-        jobs = [(str(latest), number, s, random.getrandbits(48), False, True, args.progress, ease)
+        jobs = [(str(latest), number, s, random.getrandbits(48), False, True, args.progress, ease, args.difficulty,
+                 start_of(s, random) if not ease else None, args.starts)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)
@@ -280,7 +313,9 @@ def main():
         decisions += len(steps)
         row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, pool if device == "cpu" else None),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
-               "scenarios": summarize([r for r, _ in results]), **({"levels": levels} if levels else {})}
+               "scenarios": summarize([r for r, _ in results]), **({"levels": levels} if levels else {}),
+               **({"starts": {s: len(paths) for s, paths in carried.items()}} if args.starts else {})}
+        drop_old_starts(args.starts, args.scenarios)
         levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
         save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels)
         if number % args.keep_every == 0:
