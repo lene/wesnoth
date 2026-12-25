@@ -426,7 +426,8 @@ class Progress:
                     value = closeness(own, goal.get("hexes", []))
             elif goal["type"] == "explore":
                 terrain = [code for row in game.map["terrain"] for code in row]
-                value = 1 - terrain.count("") / len(terrain)
+                # Fog comes back, so seeing through it once is no lasting progress.
+                value = 1 - terrain.count("") / len(terrain) if "" in terrain else 0
             elif goal["type"] == "survive":
                 value = request["turn"] / max(request["turn"] + goal["turns_left"], 1)
             elif goal["type"] == "kill_count":
