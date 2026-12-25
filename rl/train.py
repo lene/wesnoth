@@ -66,7 +66,7 @@ def play(job):
                     potentials.append(potential)
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
-            if starts and row["result"] == "victory" and not ease and game.next_scenario():
+            if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
                 game.save_start(starts / game.key / f"{uuid.uuid4().hex}.gz")
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
@@ -150,6 +150,12 @@ def learn(network, optimizer, steps, args, pool=None):
         if drift > 0.05:  # the policy has moved far from the one that played: stop reusing these games
             break
     return {k: round(v / seen, 4) for k, v in totals.items()}
+
+
+def carries_over(scenario, ease):
+    """Whether a game can begin with the units of an earlier win, and can hand on its own. Most easier starts change
+    where the units are or when the scenario begins, which does not go together; more turns do."""
+    return not ease or EASIER[scenario]["kind"] == "longer"
 
 
 def starts(level, games, rng):
@@ -307,7 +313,7 @@ def main():
         started = time.monotonic()
         share = math.ceil(args.games / len(args.scenarios))
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
-                 start_of(s, random) if not ease else None, args.starts)
+                 start_of(s, random) if carries_over(s, ease) else None, args.starts)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)

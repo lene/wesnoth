@@ -12,6 +12,11 @@ local function shorter(rule, ease)
 	if first + length - 1 < last then wesnoth.wml_actions.modify_turns { value = first + length - 1 } end
 end
 
+-- More turns than the scenario allows.
+local function longer(rule, ease)
+	wesnoth.wml_actions.modify_turns { add = math.floor(rule.extra_turns * ease / 100 + 0.5) }
+end
+
 -- One unit begins further along its way to a hex, and the rest of its side goes with it.
 local function closer(rule, ease)
 	local unit = wesnoth.units.find_on_map { id = rule.unit }[1]
@@ -35,7 +40,8 @@ local function closer(rule, ease)
 end
 
 function M.apply(rule, ease)
-	if rule.kind == "shorter" then shorter(rule, ease) else closer(rule, ease) end
+	local kinds = { shorter = shorter, longer = longer, closer = closer }
+	kinds[rule.kind](rule, ease)
 end
 
 return M

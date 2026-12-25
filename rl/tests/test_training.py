@@ -242,6 +242,13 @@ class EasierTest(unittest.TestCase):
         self.assertGreater(gaps[0], gaps[1])
         self.assertEqual(gaps[2], 1)
 
+    def test_more_turns(self):
+        for ease, turns in ((0, 24), (50, 34), (100, 44)):
+            with Game("Two_Brothers", "03_Guarded_Castle", ease=ease) as game:
+                game.next_request()  # the password
+                game.reply(1)
+                self.assertEqual(game.next_request()["max_turns"], turns)
+
     def test_levels(self):
         def rows(level, won, lost):
             return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
