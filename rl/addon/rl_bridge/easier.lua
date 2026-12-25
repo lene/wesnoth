@@ -39,8 +39,16 @@ local function closer(rule, ease)
 	end
 end
 
+-- A side that begins with less gold and has less income.
+local function poorer(rule, ease)
+	local side = wesnoth.sides[rule.side]
+	local part = 1 - rule.less / 100 * ease / 100
+	side.gold = math.floor(side.gold * part + 0.5)
+	side.base_income = math.floor(side.base_income * part + 0.5)
+end
+
 function M.apply(rule, ease)
-	local kinds = { shorter = shorter, longer = longer, closer = closer }
+	local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer }
 	kinds[rule.kind](rule, ease)
 end
 

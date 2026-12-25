@@ -154,8 +154,8 @@ def learn(network, optimizer, steps, args, pool=None):
 
 def carries_over(scenario, ease):
     """Whether a game can begin with the units of an earlier win, and can hand on its own. Most easier starts change
-    where the units are or when the scenario begins, which does not go together; more turns do."""
-    return not ease or EASIER[scenario]["kind"] == "longer"
+    where the units are or when the scenario begins, which does not go together; more turns or a poorer enemy do."""
+    return not ease or EASIER[scenario]["kind"] in ("longer", "poorer")
 
 
 def starts(level, games, rng):
