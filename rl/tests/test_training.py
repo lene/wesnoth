@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit, learn, pack, start_worker  # noqa: E402
+from train import DISCOUNT, credit, learn, next_level, pack, start_worker, starts  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
@@ -128,6 +128,34 @@ class LearnTest(unittest.TestCase):
             self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
+
+
+class EasierTest(unittest.TestCase):
+    def test_easier_starts_are_closer_to_the_goal(self):
+        with Game("Eastern_Invasion", "01_Eastern_Invasion", ease=50) as game:
+            self.assertEqual(game.next_request()["turn"], 4)
+        gaps = []
+        for ease in (0, 50, 100):
+            with Game("Secrets of the Ancients", "01_Slipping_Away", ease=ease) as game:
+                units = game.next_request()["units"]
+                own = [u for u in units if u["side"] == 1]
+                self.assertEqual(len(own), 7)
+                self.assertNotIn((39, 2), [(u["x"], u["y"]) for u in own])
+                gaps += [distance(u["x"], u["y"], 39, 2) for u in own if u["id"] == "Ardonna"]
+        self.assertGreater(gaps[0], gaps[1])
+        self.assertEqual(gaps[2], 1)
+
+    def test_levels(self):
+        def rows(level, won, lost):
+            return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
+        self.assertEqual(next_level(100, rows(100, 5, 5)), 95)
+        self.assertEqual(next_level(60, rows(60, 0, 10)), 63)
+        self.assertEqual(next_level(60, rows(60, 3, 7)), 60)
+        self.assertEqual(next_level(3, rows(3, 9, 1)), 0)
+        self.assertEqual(next_level(60, rows(100, 10, 0)), 60)  # wins from easier starts do not count
+        self.assertEqual(next_level(0, rows(0, 0, 10)), 0)
+        self.assertEqual(starts(0, 4, random), [0] * 4)
+        self.assertEqual(starts(80, 64, random).count(0), 8)
 
 
 class CreditTest(unittest.TestCase):

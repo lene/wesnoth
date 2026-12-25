@@ -21,6 +21,7 @@ from .goals import current_goals
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ADDONS = ROOT / "rl" / "addon"
+EASIER = json.loads((ROOT / "rl" / "goals" / "easier.json").read_text())  # scenarios that can start closer to the goal
 
 
 class GameError(RuntimeError):
@@ -102,7 +103,8 @@ class Game:
     """mode "policy": we choose the actions. mode "record": the built-in AI plays, we watch."""
 
     def __init__(self, campaign, scenario, mode="policy", *, exe=None, gui=False, delay_ms=0,
-                 audit=False, replay_to=None, timeout=60, on_message=None):
+                 audit=False, replay_to=None, timeout=60, on_message=None, ease=0):
+        """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER."""
         self.key = f"{campaign}/{scenario}"
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
@@ -110,7 +112,10 @@ class Game:
         self.start = self.result = self.last_result = self.replay = None
         self._buffer, self._waiting = b"", False
 
-        self.dir = make_user_dir({"mode": mode, "gui": gui, "delay_ms": delay_ms, "audit": audit})
+        settings = {"mode": mode, "gui": gui, "delay_ms": delay_ms, "audit": audit}
+        if ease:
+            settings.update(easier=EASIER[self.key], ease=ease)
+        self.dir = make_user_dir(settings)
         self._pipe = self.dir / "data" / "data" / "add-ons" / "rl_bridge" / "pipe.lua"
         os.mkfifo(self._pipe)
         self._cache = _shared_cache(campaign)

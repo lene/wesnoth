@@ -238,6 +238,7 @@ end)
 
 M.init = guarded(function()
 	if settings.mode == "off" then return end
+	if settings.easier then wesnoth.require(DIR .. "easier.lua").apply(settings.easier, settings.ease) end
 	local sides = {}
 	for i, s in ipairs(wesnoth.sides) do
 		sides[i] = { side = i, controller = s.controller, fog = s.fog, shroud = s.shroud }
