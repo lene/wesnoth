@@ -2,10 +2,14 @@
 -- `ease` goes from 0 (the real start) to 100. goals/easier.json says what each scenario needs.
 local M = {}
 
--- The scenario begins some turns later.
-local function later(rule, ease)
-	local turn = 1 + math.floor((rule.latest_turn - 1) * ease / 100 + 0.5)
-	if turn > 1 then wesnoth.wml_actions.modify_turns { current = turn } end
+-- Fewer turns to survive: the scenario begins later, but not after rule.latest_turn, because its story needs the events
+-- after that. If that is not enough, it also ends sooner.
+local function shorter(rule, ease)
+	local last = wesnoth.scenario.turns
+	local length = last - math.floor((last - rule.fewest_turns) * ease / 100 + 0.5)
+	local first = math.min(last - length + 1, rule.latest_turn)
+	if first > 1 then wesnoth.wml_actions.modify_turns { current = first } end
+	if first + length - 1 < last then wesnoth.wml_actions.modify_turns { value = first + length - 1 } end
 end
 
 -- One unit begins further along its way to a hex, and the rest of its side goes with it.
@@ -31,7 +35,7 @@ local function closer(rule, ease)
 end
 
 function M.apply(rule, ease)
-	if rule.kind == "later" then later(rule, ease) else closer(rule, ease) end
+	if rule.kind == "shorter" then shorter(rule, ease) else closer(rule, ease) end
 end
 
 return M

@@ -1,4 +1,4 @@
 {
-  "Eastern_Invasion/01_Eastern_Invasion": {"kind": "later", "latest_turn": 7},
+  "Eastern_Invasion/01_Eastern_Invasion": {"kind": "shorter", "latest_turn": 7, "fewest_turns": 2},
   "Secrets of the Ancients/01_Slipping_Away": {"kind": "closer", "unit": "Ardonna", "x": 39, "y": 2, "keep_away": 1}
 }

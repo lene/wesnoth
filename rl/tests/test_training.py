@@ -132,8 +132,10 @@ class LearnTest(unittest.TestCase):
 
 class EasierTest(unittest.TestCase):
     def test_easier_starts_are_closer_to_the_goal(self):
-        with Game("Eastern_Invasion", "01_Eastern_Invasion", ease=50) as game:
-            self.assertEqual(game.next_request()["turn"], 4)
+        for ease, turns in ((0, (1, 11)), (50, (6, 11)), (100, (7, 8))):
+            with Game("Eastern_Invasion", "01_Eastern_Invasion", ease=ease) as game:
+                request = game.next_request()
+                self.assertEqual((request["turn"], request["max_turns"]), turns)
         gaps = []
         for ease in (0, 50, 100):
             with Game("Secrets of the Ancients", "01_Slipping_Away", ease=ease) as game:
