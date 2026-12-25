@@ -39,6 +39,9 @@ From the top folder of the repository:
     python3 benchmark.py --out result.json                                  # speed, and how often the built-in AI wins
     python3 -m unittest discover -s tests
 
+Watching opens a 3200x2000 window with accelerated moves at 4x. The game's own Preferences change this for one session;
+`GUI_PREFERENCES` in `wesnoth_rl/game.py` changes the defaults.
+
 `wesnoth_rl/random_policy.py` is the smallest example of a policy: it gets a request and returns an action.
 
 ### Training

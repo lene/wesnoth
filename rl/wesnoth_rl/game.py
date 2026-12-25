@@ -42,7 +42,18 @@ def _lua(value):
     return str(int(value))
 
 
-def make_user_dir(settings):
+# For watching: a window of this size, and "Accelerated moves" switched on.
+GUI_PREFERENCES = """\
+fullscreen=no
+maximized=no
+xresolution=3200
+yresolution=2000
+turbo=yes
+turbo_speed=4
+"""
+
+
+def make_user_dir(settings, gui=False):
     """A throw-away Wesnoth profile with our add-ons, so that your own settings and saves are never touched."""
     user_dir = Path(tempfile.mkdtemp(prefix="wesnoth-rl-"))
     addons = user_dir / "data" / "data" / "add-ons"
@@ -52,7 +63,7 @@ def make_user_dir(settings):
     os.utime(settings_file, (0, 0))  # Wesnoth rebuilds its cache when the size or age of files changes
     (user_dir / "config").mkdir()
     (user_dir / "config" / "preferences").write_text(
-        'sp_modifications="rl_bridge"\nsave_replays=yes\nauto_save_max=1\nturbo=no\n')
+        'sp_modifications="rl_bridge"\nsave_replays=yes\nauto_save_max=1\n' + (GUI_PREFERENCES if gui else "turbo=no\n"))
     return user_dir
 
 
@@ -89,7 +100,7 @@ def command(user_dir, exe=None):
 
 def watch_replay(path):
     """Opens a saved replay in the normal game and returns when the window is closed."""
-    user_dir = make_user_dir({"mode": "off"})
+    user_dir = make_user_dir({"mode": "off"}, gui=True)
     try:
         saves = user_dir / "data" / "saves"
         saves.mkdir(parents=True)
@@ -115,7 +126,7 @@ class Game:
         settings = {"mode": mode, "gui": gui, "delay_ms": delay_ms, "audit": audit}
         if ease:
             settings.update(easier=EASIER[self.key], ease=ease)
-        self.dir = make_user_dir(settings)
+        self.dir = make_user_dir(settings, gui)
         self._pipe = self.dir / "data" / "data" / "add-ons" / "rl_bridge" / "pipe.lua"
         os.mkfifo(self._pipe)
         self._cache = _shared_cache(campaign)
