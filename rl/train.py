@@ -161,7 +161,7 @@ def next_level(level, rows):
     if not level or len(here) < 8:
         return level
     wins = sum(here) / len(here)
-    return max(level - 3, 0) if wins >= 0.5 else min(level + 2, 100) if wins <= 0.1 else level
+    return max(level - 3, 0) if wins >= 0.4 else min(level + 2, 100) if wins <= 0.1 else level
 
 
 def share_games(total, wins):

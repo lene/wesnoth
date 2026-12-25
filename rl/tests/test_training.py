@@ -142,21 +142,29 @@ class ErrandTest(unittest.TestCase):
 
 
 class EasierTest(unittest.TestCase):
-    def test_easier_starts_are_closer_to_the_goal(self):
-        for ease, turns in ((0, (1, 11)), (50, (6, 11)), (100, (7, 8))):
+    def test_weaker_enemies(self):
+        health = []
+        for ease in (0, 50, 100):
             with Game("Eastern_Invasion", "01_Eastern_Invasion", ease=ease) as game:
                 request = game.next_request()
-                self.assertEqual((request["turn"], request["max_turns"]), turns)
+                self.assertEqual((request["turn"], request["max_turns"]), (1, 11))
+                health.append({u["type"]: u["max_hp"] for u in request["units"] if u["side"] == 2 and u["leader"]})
+        real, half, weakest = (h["Death Knight"] for h in health)
+        self.assertAlmostEqual(half / real, 0.6, delta=0.02)
+        self.assertAlmostEqual(weakest / real, 0.2, delta=0.02)
+
+    def test_closer_with_fewer_enemies(self):
         gaps = []
-        for ease in (0, 50, 100):
+        for ease in (0, 50, 75, 100):
             with Game("Secrets of the Ancients", "01_Slipping_Away", ease=ease) as game:
                 units = game.next_request()["units"]
                 own = [u for u in units if u["side"] == 1]
                 self.assertEqual(len(own), 7)
                 self.assertNotIn((39, 2), [(u["x"], u["y"]) for u in own])
                 gaps += [distance(u["x"], u["y"], 39, 2) for u in own if u["id"] == "Ardonna"]
-        self.assertGreater(gaps[0], gaps[1])
-        self.assertEqual(gaps[2], 1)
+        self.assertEqual(gaps[0], gaps[1])  # the real start, with fewer enemies
+        self.assertGreater(gaps[1], gaps[2])
+        self.assertEqual(gaps[3], 1)
 
     def test_levels(self):
         def rows(level, won, lost):
@@ -164,6 +172,7 @@ class EasierTest(unittest.TestCase):
         self.assertEqual(next_level(100, rows(100, 5, 5)), 97)
         self.assertEqual(next_level(60, rows(60, 0, 10)), 62)
         self.assertEqual(next_level(60, rows(60, 3, 7)), 60)
+        self.assertEqual(next_level(60, rows(60, 4, 6)), 57)
         self.assertEqual(next_level(3, rows(3, 9, 1)), 0)
         self.assertEqual(next_level(60, rows(100, 10, 0)), 60)  # wins from easier starts do not count
         self.assertEqual(next_level(0, rows(0, 0, 10)), 0)
