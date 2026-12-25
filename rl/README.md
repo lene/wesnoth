@@ -123,6 +123,7 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 
 - Later scenarios started without `--starts` lack the veterans and gold a player would bring.
 - The texts shown between scenarios are skipped, so the network never hears them. Hints in the objectives are not used.
+- `campaign.py --gui` has not been tried yet. After a victory, Wesnoth waits for a click before the next scenario.
 - `aws/worker.py` does not save the directory given with `--starts` yet.
 - Right-click menu actions that some scenarios add are not available to the program.
 - When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
