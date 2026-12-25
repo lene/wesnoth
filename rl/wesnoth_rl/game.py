@@ -51,11 +51,14 @@ def words(text):
 
 
 # For watching: a window of this size, and "Accelerated moves" switched on.
+# At this size Wesnoth draws everything at 2x. tile_size (default 72) zooms the map out, so hexes appear at about 1.4x.
+# It is rounded to one of the zoom_levels in data/game_config.cfg. Drawing at 1x with font_scale=150 cuts off text.
 GUI_PREFERENCES = """\
 fullscreen=no
 maximized=no
 xresolution=3200
 yresolution=2000
+tile_size=52
 turbo=yes
 turbo_speed=4
 """
