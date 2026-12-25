@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit, learn, next_level, pack, start_worker, starts  # noqa: E402
+from train import DISCOUNT, credit, learn, next_level, pack, recent_wins, share_games, start_worker, starts  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
@@ -130,6 +130,17 @@ class LearnTest(unittest.TestCase):
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
 
 
+class ErrandTest(unittest.TestCase):
+    def test_only_the_named_unit_is_shown_the_way(self):
+        with Game("Secrets of the Ancients", "01_Slipping_Away", ease=100) as game:
+            request = game.next_request()
+            position, actions = encode(request, game)
+            hexes = {(u["x"], u["y"]): u["id"] for u in request["units"]}
+            closer, done = (position.features[:, FEATURE[f]] for f in ("move_errand_closer", "move_errand_done"))
+            self.assertEqual({hexes[actions[i][1:3]] for i in np.flatnonzero(closer)}, {"Ardonna"})
+            self.assertEqual({actions[i][3:] for i in np.flatnonzero(done)}, {(39, 2)})
+
+
 class EasierTest(unittest.TestCase):
     def test_easier_starts_are_closer_to_the_goal(self):
         for ease, turns in ((0, (1, 11)), (50, (6, 11)), (100, (7, 8))):
@@ -150,14 +161,22 @@ class EasierTest(unittest.TestCase):
     def test_levels(self):
         def rows(level, won, lost):
             return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
-        self.assertEqual(next_level(100, rows(100, 5, 5)), 95)
-        self.assertEqual(next_level(60, rows(60, 0, 10)), 63)
+        self.assertEqual(next_level(100, rows(100, 5, 5)), 97)
+        self.assertEqual(next_level(60, rows(60, 0, 10)), 62)
         self.assertEqual(next_level(60, rows(60, 3, 7)), 60)
         self.assertEqual(next_level(3, rows(3, 9, 1)), 0)
         self.assertEqual(next_level(60, rows(100, 10, 0)), 60)  # wins from easier starts do not count
         self.assertEqual(next_level(0, rows(0, 0, 10)), 0)
         self.assertEqual(starts(0, 4, random), [0] * 4)
         self.assertEqual(starts(80, 64, random).count(0), 8)
+
+    def test_more_games_for_what_it_loses(self):
+        games = share_games(320, {"easy": 0.9, "half": 0.5, "never": 0})
+        self.assertLess(games["easy"], games["half"])
+        self.assertLess(games["half"], games["never"])
+        self.assertGreater(games["easy"], 60)
+        rows = [{"scenario": "a", "ease": e, "result": r} for e, r in ((0, "victory"), (0, "defeat"), (50, "victory"))]
+        self.assertEqual(recent_wins({"a": 0.1, "b": 0.3}, rows), {"a": 0.2, "b": 0.3})
 
 
 class CreditTest(unittest.TestCase):

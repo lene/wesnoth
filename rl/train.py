@@ -161,7 +161,23 @@ def next_level(level, rows):
     if not level or len(here) < 8:
         return level
     wins = sum(here) / len(here)
-    return max(level - 5, 0) if wins >= 0.5 else min(level + 3, 100) if wins <= 0.1 else level
+    return max(level - 3, 0) if wins >= 0.5 else min(level + 2, 100) if wins <= 0.1 else level
+
+
+def share_games(total, wins):
+    """{scenario: games} for one round: more for scenarios the bot often loses, but enough for all of them that none is
+    forgotten. `wins` has the recent win rate of each from its real start."""
+    weights = {s: max(1 - w, 0.4) for s, w in wins.items()}
+    return {s: math.ceil(total * w / sum(weights.values())) for s, w in weights.items()}
+
+
+def recent_wins(wins, rows):
+    """The win rates from the real starts, changed by a quarter of the way to those of this round."""
+    out = {}
+    for s, old in wins.items():
+        here = [r["result"] == "victory" for r in rows if r["scenario"] == s and not r["ease"] and r["result"] != "failed"]
+        out[s] = 0.75 * old + 0.25 * sum(here) / len(here) if here else old
+    return out
 
 
 def summarize(rows):
@@ -200,7 +216,7 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--scenarios", nargs="+", default=["RL_Test/rl_tiny"])
     parser.add_argument("--rounds", type=int, default=100, help="stop after this many rounds in total")
-    parser.add_argument("--games", type=int, default=64, help="games per round, shared between the scenarios")
+    parser.add_argument("--games", type=int, default=64, help="games per round; scenarios the bot loses more often get more of them")
     parser.add_argument("--workers", type=int, default=torch.get_num_threads())
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
@@ -241,8 +257,10 @@ def main():
     torch.manual_seed(args.seed)
     done, decisions = 0, 0
     levels = {s: 100 for s in args.scenarios if args.easier and s in EASIER}
+    wins = {s: 0.5 for s in args.scenarios}
     if latest.exists():
         network, data = load(latest, device)
+        wins = {s: data.get("wins", {}).get(s, w) for s, w in wins.items()}
         done, decisions = data["round"], data["decisions"]
         levels = {s: data.get("levels", {}).get(s, level) for s, level in levels.items()}
     else:
@@ -270,9 +288,9 @@ def main():
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
         started = time.monotonic()
-        share = math.ceil(args.games / len(args.scenarios))
+        share = share_games(args.games, wins)
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, args.progress, ease)
-                for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
+                for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)
         played = time.monotonic()
@@ -282,7 +300,8 @@ def main():
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
                "scenarios": summarize([r for r, _ in results]), **({"levels": levels} if levels else {})}
         levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
-        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels)
+        wins = recent_wins(wins, [r for r, _ in results])
+        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, wins=wins)
         if number % args.keep_every == 0:
             save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
         with open(args.directory / "log.jsonl", "a") as f:
