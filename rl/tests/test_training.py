@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode, errands  # noqa: E402
+from wesnoth_rl.encode import Surroundings, FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode, errands  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
@@ -105,6 +105,35 @@ class ErrandTest(unittest.TestCase):
         nearer = progress(self.request(5, 3, reach), self.game)
         self.assertLessEqual(early, switched)
         self.assertLess(switched, nearer)
+
+
+class SurroundingsTest(unittest.TestCase):
+    """A row of grass with a wall, an orc on the left and our two units on the right."""
+
+    def look(self, orc, other, moves=2):
+        rows = [["Gg"] * 9 for _ in range(5)]
+        for y in range(5):
+            rows[y][5] = "Xu"
+        stats = {"type": "x", "move_cost": {"Gg": 1}, "alignment": "neutral", "resist": {"blade": 50}, "max_moves": moves,
+                 "attacks": [{"damage": 10, "strikes": 2, "type": "blade"}, {"damage": 3, "strikes": 1, "type": "blade"}]}
+        game = Namespace(map={"w": 9, "h": 5, "terrain": rows}, unit_stats=dict.fromkeys(("Orc", "Arvith", "Other"), stats))
+        units = [{"id": n, "x": x, "y": y, "enemy": n == "Orc", "light": 0, "hp": 20}
+                 for n, (x, y) in (("Orc", orc), ("Arvith", (9, 5)), ("Other", other))]
+        return Surroundings({"units": units}, game).for_unit(units[1])
+
+    def test_enemies_strike_as_far_as_they_can_walk(self):
+        look = self.look((1, 3), (9, 1))
+        self.assertEqual(look((4, 3), 0.5), (0, 0, 1, 5.0))  # 2 moves and a blow; 20 damage, halved by resistance and luck
+        self.assertEqual(look((5, 3), 0.5), (0, 0, 0, 0))
+        self.assertEqual(self.look((5, 3), (9, 1), 9)((8, 3), 1)[2], 0)  # not through the wall
+
+    def test_friends_take_the_places_to_attack_from(self):
+        self.assertEqual(self.look((1, 3), (2, 3), 1)((3, 3), 1)[0], 1)
+        near = self.look((1, 3), (5, 3))((3, 3), 1)
+        self.assertEqual(near[:3], (0, 1, 1))
+        alone, side_by_side = self.look((1, 1), (9, 1), 1), self.look((1, 1), (2, 1), 1)
+        self.assertEqual(alone((3, 1), 1)[2], 1)
+        self.assertEqual(side_by_side((3, 1), 1)[2], 0)
 
 
 class ChoiceTest(unittest.TestCase):
