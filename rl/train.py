@@ -187,7 +187,7 @@ def next_level(level, rows):
     if not level or len(here) < 8:
         return level
     wins = sum(here) / len(here)
-    return max(level - 5, 0) if wins >= 0.5 else min(level + 3, 100) if wins <= 0.1 else level
+    return max(level - 15, 0) if wins >= 0.75 else max(level - 5, 0) if wins >= 0.5 else min(level + 3, 100) if wins <= 0.1 else level
 
 
 def summarize(rows):

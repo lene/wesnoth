@@ -253,6 +253,7 @@ class EasierTest(unittest.TestCase):
         def rows(level, won, lost):
             return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
         self.assertEqual(next_level(100, rows(100, 5, 5)), 95)
+        self.assertEqual(next_level(100, rows(100, 8, 2)), 85)
         self.assertEqual(next_level(60, rows(60, 0, 10)), 63)
         self.assertEqual(next_level(60, rows(60, 3, 7)), 60)
         self.assertEqual(next_level(3, rows(3, 9, 1)), 0)
