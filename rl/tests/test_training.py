@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode  # noqa: E402
+from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode, errands  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
@@ -72,6 +72,39 @@ class GameTest(unittest.TestCase):
             # A refused action is not offered again.
             self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
             self.assertGreaterEqual(Progress()(request, game), 0)
+
+
+class ErrandTest(unittest.TestCase):
+    """A goal like "Move Arvith to the cell" is about one unit."""
+
+    def setUp(self):
+        rows = [["Gg"] * 7 for _ in range(5)]
+        for y in range(4):  # a wall with a gap at the bottom
+            rows[y][3] = "Xu"
+        rows[0][6] = "Door"
+        self.game = Namespace(map={"w": 7, "h": 5, "terrain": rows}, unit_stats={
+            n: {"move_cost": {"Gg": 1}, "max_moves": 5, "cost": 20} for n in ("Arvith", "Other")})
+
+    def request(self, x, y, goal):
+        units = [{"id": n, "x": a, "y": b, "side": 1, "enemy": False, "hp": 9, "max_hp": 9}
+                 for n, a, b in (("Arvith", x, y), ("Other", 6, 1))]
+        return {"side": 1, "gold": 0, "units": units, "goals": [{"win": True, "text": goal[0], "type": goal[0], **goal[1]}]}
+
+    def test_way_goes_around_walls_to_an_impassable_goal(self):
+        way = errands(self.request(1, 1, ("reach", {"units": ["Arvith"], "hexes": [[7, 1]]})), self.game)
+        self.assertEqual(list(way), ["Arvith"])
+        self.assertEqual(way["Arvith"][7, 1], 0)
+        self.assertEqual(way["Arvith"][7, 2], 1)
+        self.assertGreater(way["Arvith"][3, 1], distance(3, 1, 7, 1))
+
+    def test_the_next_objective_is_not_a_step_back(self):
+        progress = Progress()
+        reach = ("reach", {"units": ["Arvith"], "hexes": [[7, 1]]})
+        early = progress(self.request(1, 1, ("survive", {"turns_left": 1}) ) | {"turn": 9}, self.game)
+        switched = progress(self.request(1, 1, reach), self.game)
+        nearer = progress(self.request(5, 3, reach), self.game)
+        self.assertLessEqual(early, switched)
+        self.assertLess(switched, nearer)
 
 
 class ChoiceTest(unittest.TestCase):

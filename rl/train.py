@@ -229,6 +229,9 @@ def main():
     parser.add_argument("--progress", type=float, default=1.0,
                         help="weight of the reward for progress. Use 0 after imitate.py: that network already expects "
                              "only the outcome, and can tell from the position how well it is doing")
+    parser.add_argument("--progress-in", nargs="+", default=[], metavar="SCENARIO",
+                        help="give the full reward for progress in these scenarios, whatever --progress says. For "
+                             "scenarios that are never won, where the outcome alone teaches nothing")
     parser.add_argument("--half-precision", action="store_true", help="learn faster on some processors with bfloat16 (AMX), but far slower on AWS Graviton")
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
@@ -303,7 +306,7 @@ def main():
         carried = find_starts(args.starts, args.scenarios)
         started = time.monotonic()
         share = math.ceil(args.games / len(args.scenarios))
-        jobs = [(str(latest), number, s, random.getrandbits(48), False, True, args.progress, ease, args.difficulty,
+        jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if not ease else None, args.starts)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)

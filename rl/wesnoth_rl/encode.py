@@ -6,6 +6,8 @@ network can handle types it has not met.
 Maps are stored in sheared ("axial") coordinates: hex (x, y) goes to column x - 1, row y - 1 + x // 2. There, the six
 neighbours of every hex are at the same six offsets, which a normal convolution can use (see network.HexConv).
 """
+import heapq
+import re
 import zlib
 from dataclasses import dataclass
 
@@ -38,7 +40,8 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
             + ["option_number", "option_level_up", "option_heard", "option_hp", "option_moves", "option_level",
                "option_melee", "option_ranged"]
             + ["option_deals_" + d for d in DAMAGE_TYPES]
-            + [f"option_word_{i}" for i in range(WORD_FEATURES)])
+            + [f"option_word_{i}" for i in range(WORD_FEATURES)]
+            + ["move_errand_closer", "move_errand_arrives"])
 FEATURE = {name: i for i, name in enumerate(FEATURES)}
 
 
@@ -89,6 +92,36 @@ def expected_damage(attack, stats, light, target_stats, target_terrain):
     resist = target_stats["resist"].get(attack["type"], 0) / 100
     hit = 1 - target_stats["defense"].get(target_terrain, 0) / 100
     return attack["damage"] * bonus * (1 - resist) * attack["strikes"] * hit
+
+
+def errands(request, game):
+    """{unit id: {hex: movement points from there to the goal}} for units that a goal tells to go somewhere, such as
+    "Move Arvith to the cell". Other units in the way are ignored."""
+    own = {u["id"] for u in request["units"] if u["side"] == request["side"]}
+    board, out = game.map, {}
+    for goal in request["goals"]:
+        if goal["win"] and goal["type"] == "reach" and goal.get("hexes"):
+            for name in own.intersection(goal.get("units", [])):
+                out[name] = _way_to(goal["hexes"], game.unit_stats[name]["move_cost"], board)
+    return out
+
+
+def _way_to(hexes, costs, board):
+    # The goal itself can be impassable, like the door of a cell. Unknown terrain counts as difficult.
+    best, todo = {tuple(h): 0 for h in hexes}, [(0, tuple(h)) for h in hexes]
+    while todo:
+        far, here = heapq.heappop(todo)
+        if far > best[here]:
+            continue
+        code = board["terrain"][here[1] - 1][here[0] - 1]
+        enter = 2 if code == "" else costs.get(code, 1 if far == 0 else None)
+        if enter is None:
+            continue
+        for x, y in neighbours(*here):
+            if 1 <= x <= board["w"] and 1 <= y <= board["h"] and far + enter < best.get((x, y), 1e9):
+                best[x, y] = far + enter
+                heapq.heappush(todo, (far + enter, (x, y)))
+    return best
 
 
 def goal_hexes(request, wins):
@@ -238,6 +271,7 @@ def encode(request, game, banned=()):
         return finished()
     add("end", ("end",), (1, 1), (1, 1))
     enemy_hexes = {(u["x"], u["y"]) for u in enemies}
+    ways = errands(request, game)
     for u in own:
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
@@ -264,6 +298,11 @@ def encode(request, game, banned=()):
             if wins:
                 feature("move_closer", (far - away[cell(x, y)]) / 8)
             feature("move_healing", (info.get("healing") or 0) / 8)
+            if u["id"] in ways:
+                way = ways[u["id"]]
+                gain = way.get(here, 999) - way.get((x, y), 999)
+                feature("move_errand_closer", max(-2, min(2, gain / max(s["max_moves"], 1))))
+                feature("move_errand_arrives", way.get((x, y), 999) <= 1)
             if u["leader"]:
                 feature("move_from_keep", bool(types.get(here_code, {}).get("keep")))
                 feature("move_to_keep", bool(info.get("keep")))
@@ -348,6 +387,7 @@ class Progress:
 
     def __init__(self):
         self.enemies = {}  # id: (location, share of hitpoints left, value) as last seen
+        self.stage, self.reached, self.before = None, 0, 0  # objectives can change during a scenario
 
     def __call__(self, request, game):
         units = {u["id"]: u for u in request["units"]}
@@ -378,8 +418,12 @@ class Progress:
                 if left:
                     value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(own, alive)
             elif goal["type"] == "reach":
-                movers = [u for u in own if u["id"] in goal["units"]] if "units" in goal else own
-                value = closeness(movers, goal.get("hexes", []))
+                if "units" in goal:
+                    at = {u["id"]: (u["x"], u["y"]) for u in own}
+                    left = [way.get(at[i], 999) for i, way in errands(request, game).items()]
+                    value = 1 - min(1, min(left) / size) if left else 0
+                else:
+                    value = closeness(own, goal.get("hexes", []))
             elif goal["type"] == "explore":
                 terrain = [code for row in game.map["terrain"] for code in row]
                 value = 1 - terrain.count("") / len(terrain)
@@ -388,6 +432,12 @@ class Progress:
             elif goal["type"] == "kill_count":
                 value = goal["done"] / max(goal["needed"], 1)
             best = max(best, value)
+        # When the objectives change, the new one starts where the old one ended: fulfilling a part of a scenario must not
+        # look like a step back.
+        stage = {re.sub(r"\d+", "", g["text"]) for g in request["goals"] if g["win"] and g["type"] != "unknown"}
+        if stage != self.stage:
+            self.stage, self.before = stage, self.reached
+        best = self.reached = self.before + (1 - self.before) * best
         ours = request["gold"] + sum(game.unit_stats[u["id"]]["cost"] * u["hp"] / max(u["max_hp"], 1) for u in own)
         theirs = sum(share * value for _, share, value in self.enemies.values())
         return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1)
