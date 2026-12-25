@@ -107,6 +107,23 @@ class ErrandTest(unittest.TestCase):
         self.assertLess(switched, nearer)
 
 
+class ProgressTest(unittest.TestCase):
+    def progress(self, vital_hp=20, vital_at=(1, 1), other_at=(1, 1)):
+        rows = [["Gg"] * 20 for _ in range(5)]
+        ids = {"Arvith": (1, vital_at, vital_hp), "Other": (1, other_at, 20), "Warlord": (2, (20, 1), 20)}
+        units = [{"id": i, "x": x, "y": y, "side": side, "enemy": side == 2, "hp": hp, "max_hp": 20}
+                 for i, (side, (x, y), hp) in ids.items()]
+        game = Namespace(map={"w": 20, "h": 5, "terrain": rows}, unit_stats={i: {"cost": 20} for i in ids})
+        return Progress()({"side": 1, "gold": 0, "units": units, "goals": [
+            {"win": True, "text": "a", "type": "defeat", "units": ["Warlord"]},
+            {"win": False, "text": "b", "type": "keep_alive", "units": ["Arvith"]}]}, game)
+
+    def test_units_we_must_not_lose(self):
+        self.assertGreater(self.progress(other_at=(15, 1)), self.progress())
+        self.assertAlmostEqual(self.progress(vital_at=(15, 1)), self.progress())  # nothing for walking ahead
+        self.assertGreater(self.progress() - self.progress(vital_hp=10), 0.15)
+
+
 class SurroundingsTest(unittest.TestCase):
     """A row of grass with a wall, an orc on the left and our two units on the right."""
 

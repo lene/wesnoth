@@ -460,7 +460,8 @@ def _add_options(choice, state, game, add, feature):
 
 
 class Progress:
-    """How far the side has come, from 0 to about 0.7, using only what it has seen.
+    """How far the side has come, up to about 0.7, using only what it has seen. Wounds of the units whose death loses the
+    game count against it, and they earn nothing for walking up to the enemy while others can.
 
     Rewarding the change of such a number does not change which strategy is best
     (Ng et al. 1999, https://people.eecs.berkeley.edu/~russell/papers/icml99-shaping.pdf)."""
@@ -487,6 +488,9 @@ class Progress:
             gaps = [distance(u["x"], u["y"], *h) for u in movers for h in hexes]
             return 1 - min(1, min(gaps) / size * 2) if gaps else 0
 
+        vital = {i for g in request["goals"] if g["type"] == "keep_alive" for i in g["units"]}
+        fighters = [u for u in own if u["id"] not in vital] or own
+        health = min((u["hp"] / max(u["max_hp"], 1) for u in own if u["id"] in vital), default=1)
         best = 0
         for goal in request["goals"]:
             if not goal["win"]:
@@ -496,7 +500,7 @@ class Progress:
                 left = [self.enemies[i] for i in goal["units"] if i in self.enemies]
                 alive = [e[0] for e in left if e[1] > 0]
                 if left:
-                    value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(own, alive)
+                    value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(fighters, alive)
             elif goal["type"] == "reach":
                 if "units" in goal:
                     at = {u["id"]: (u["x"], u["y"]) for u in own}
@@ -521,4 +525,4 @@ class Progress:
         best = self.reached = self.before + (1 - self.before) * best
         ours = request["gold"] + sum(game.unit_stats[u["id"]]["cost"] * u["hp"] / max(u["max_hp"], 1) for u in own)
         theirs = sum(share * value for _, share, value in self.enemies.values())
-        return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1)
+        return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1) - 0.3 * (1 - min(health, 1))
