@@ -93,6 +93,8 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
   Objectives not listed there arrive with type "unknown".
 - **Choices:** story choices, other dialogs and level-ups arrive as a list of options.
+- **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there
+  next turn, and how much damage they would do on average.
 - **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,
   never by name. A network saved before some inputs existed still loads, and plays as before until it has learned to
   use them. `wesnoth_rl/network.py` scores every legal action.
