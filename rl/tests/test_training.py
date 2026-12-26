@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit, learn, next_level, pack, recent_wins, share_games, start_worker, starts  # noqa: E402
+from train import DISCOUNT, credit, learn, next_level, pack, recent_wins, share_games, start_worker, starts, with_difficulty  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, cell, distance,  # noqa: E402
                                encode, neighbours)  # noqa: E402
@@ -68,6 +68,18 @@ class GameTest(unittest.TestCase):
             # A refused action is not offered again.
             self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
             self.assertGreaterEqual(Progress()(request, game), 0)
+
+
+class DifficultyTest(unittest.TestCase):
+    def test_difficulty_of_one_scenario(self):
+        self.assertEqual(with_difficulty("A/b@3"), ("A/b", 3))
+        self.assertEqual(with_difficulty("A/b"), ("A/b", None))
+
+    def test_the_game_uses_it(self):
+        for difficulty, name in ((None, "NORMAL"), (3, "HARD")):
+            with Game("The_South_Guard", "01_Born_to_the_Banner", difficulty=difficulty) as game:
+                game.next_request()
+                self.assertEqual(game.start["difficulty"], name)
 
 
 class NetworkTest(unittest.TestCase):

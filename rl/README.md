@@ -59,6 +59,9 @@ To start from a copy of the built-in AI instead of from nothing:
     python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 \
         --rate 1e-4 --entropy 0.003 --games 192 --passes 2 --batch 512 --scenarios Two_Brothers/01_Rooting_Out_a_Mage
 
+A scenario is played on the difficulty Wesnoth calls NORMAL, unless its name ends in `@` and a number: `The_South_Guard/01_Born_to_the_Banner@3` is
+the third one in the campaign menu. This needs a game built from this branch.
+
 With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, or with fewer or weaker enemies. The start moves back to the real one as
 the bot wins more. `log.jsonl` shows these games separately, and one game in eight always uses the real start.
 

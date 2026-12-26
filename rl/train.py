@@ -45,6 +45,12 @@ def unpack(data):
     return pickle.loads(zlib.decompress(data))
 
 
+def with_difficulty(scenario):
+    """"Campaign/scenario@1" -> ("Campaign/scenario", 1); without @, the difficulty is None."""
+    key, _, difficulty = scenario.partition("@")
+    return key, int(difficulty) if difficulty else None
+
+
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
@@ -55,7 +61,8 @@ def play(job):
     policy = LearnedPolicy(_loaded[1], seed, best, record=record)
     row = {"scenario": scenario, "ease": ease}
     try:
-        with Game(*scenario.split("/"), ease=ease) as game:
+        key, difficulty = with_difficulty(scenario)
+        with Game(*key.split("/"), ease=ease, difficulty=difficulty) as game:
             while (request := game.next_request()) is not None:
                 potential = weight * progress(request, game) if request["t"] == "obs" else None
                 game.reply(policy(request, game))
@@ -214,7 +221,9 @@ def play_many(pool, jobs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--scenarios", nargs="+", default=["RL_Test/rl_tiny"])
+    parser.add_argument("--scenarios", nargs="+", default=["RL_Test/rl_tiny"],
+                        help="campaign id/scenario id, and @3 for the third difficulty in the campaign menu; "
+                             "default: the one Wesnoth calls NORMAL")
     parser.add_argument("--rounds", type=int, default=100, help="stop after this many rounds in total")
     parser.add_argument("--games", type=int, default=64, help="games per round; scenarios the bot loses more often get more of them")
     parser.add_argument("--workers", type=int, default=torch.get_num_threads())

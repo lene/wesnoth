@@ -71,14 +71,14 @@ def make_user_dir(settings, gui=False):
     return user_dir
 
 
-def _shared_cache(campaign):
+def _shared_cache(campaign, difficulty):
     """Where games of one campaign get Wesnoth's parsed data files from, or None.
 
     Games never use this directory directly: two games writing to one cache can corrupt it."""
     if any(f"id={campaign}\n" in main.read_text() for main in ADDONS.glob("*/_main.cfg")):
         return None  # Wesnoth does not find the scenarios of an add-on campaign when started with a copied cache
     newest = max(p.stat().st_mtime_ns for p in ADDONS.rglob("*"))
-    key = hashlib.sha256(f"{ROOT}/{campaign}/{newest}".encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{ROOT}/{campaign}/{difficulty}/{newest}".encode()).hexdigest()[:16]
     return Path(os.environ.get("WESNOTH_CACHE", Path(tempfile.gettempdir()) / "wesnoth-rl-cache")) / key
 
 
@@ -118,8 +118,10 @@ class Game:
     """mode "policy": we choose the actions. mode "record": the built-in AI plays, we watch."""
 
     def __init__(self, campaign, scenario, mode="policy", *, exe=None, gui=False, delay_ms=0,
-                 audit=False, replay_to=None, timeout=60, on_message=None, ease=0):
-        """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER."""
+                 audit=False, replay_to=None, timeout=60, on_message=None, ease=0, difficulty=None):
+        """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER.
+        `difficulty`: from 1, the first one in the campaign menu. None is what Wesnoth calls "NORMAL"; its place in the menu
+        and its name differ between campaigns."""
         self.key = f"{campaign}/{scenario}"
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
@@ -134,10 +136,12 @@ class Game:
         self.dir = make_user_dir(settings, gui)
         self._pipe = self.dir / "data" / "data" / "add-ons" / "rl_bridge" / "pipe.lua"
         os.mkfifo(self._pipe)
-        self._cache = _shared_cache(campaign)
+        self._cache = _shared_cache(campaign, difficulty)
         if self._cache and self._cache.exists():
             shutil.copytree(self._cache, self.dir / "cache")
         cmd = command(self.dir, exe) + ["--campaign", campaign, "--campaign-scenario", scenario, "--campaign-skip-story"]
+        if difficulty:
+            cmd += ["--campaign-difficulty", str(difficulty)]
         if not gui:
             cmd += ["--nogui", "-m"]  # without -m, --nogui stops before the campaign starts
         # Goals are matched against the English text.
