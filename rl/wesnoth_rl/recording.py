@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from .encode import encode
 from .game import Game
 from .goals import current_goals
+from .memory import Memory
 
 
 def record_game(scenario, path, **options):
@@ -29,6 +30,7 @@ def examples(path):
     """Yields (what the side saw, game, action of the built-in AI) for each decision of a recorded game."""
     game, seen, scenario = SimpleNamespace(map=None, unit_stats={}, recruit_stats={}), None, None
     attack = None  # one that did not say which weapon; the next message does
+    memory = Memory()
     with gzip.open(path, "rt") as f:
         for line in f:
             message = json.loads(line)
@@ -44,8 +46,11 @@ def examples(path):
                 game.unit_stats[message["id"]] = message
             elif kind == "recruit":
                 game.recruit_stats[message["type"]] = message
+            elif kind == "died":
+                memory.died(message["id"])
             elif kind == "obs":
                 message["goals"] = current_goals(scenario, message, game.map)
+                message["out_of_sight"] = memory.recall(message)
                 seen = message
             elif kind == "demo":
                 action = tuple(message["action"])

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from .goals import current_goals
+from .memory import Memory
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ADDONS = ROOT / "rl" / "addon"
@@ -123,6 +124,7 @@ class Game:
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
         self.map, self.unit_stats, self.recruit_stats = None, {}, {}
+        self.memory = Memory()
         self.start = self.result = self.last_result = self.replay = None
         self._buffer, self._waiting = b"", False
 
@@ -189,12 +191,15 @@ class Game:
                 self.unit_stats[message["id"]] = message
             elif kind == "recruit":
                 self.recruit_stats[message["type"]] = message
+            elif kind == "died":
+                self.memory.died(message["id"])
             elif kind == "res":
                 self.last_result = message
             elif kind == "choice" or kind == "obs" and not message.get("demo"):
                 self._waiting = True
                 if kind == "obs":
                     message["goals"] = current_goals(self.key, message, self.map)
+                    message["out_of_sight"] = self.memory.recall(message)
                 return message
             elif kind == "end":
                 self.result = message
