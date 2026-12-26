@@ -111,6 +111,8 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
   password), and for level-ups by the stats of the new unit.
 - **Exploring:** for objectives like "Rescue Baran", where the place is unknown, the goal is the edge of the known map.
 - **Memory:** `wesnoth_rl/memory.py` keeps where enemies were seen last, until the side sees them again or sees them die.
+- **Leader:** with `train.py --leader-out 0.5`, a leader without the money to recruit has to leave the keep in half of the
+  practice games. By itself the bot let him wait there all game, and so never learned what else he is good for.
 - **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there
   next turn, and how much damage they would do on average.
 - **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,

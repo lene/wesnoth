@@ -18,7 +18,7 @@ from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progre
                                distances, encode, errands)  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
-from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
+from wesnoth_rl.learned_policy import LearnedPolicy, waiting  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
@@ -278,6 +278,18 @@ class NetworkTest(unittest.TestCase):
         self.assertAlmostEqual(float(logp.exp().sum()), 1, places=5)
         np.testing.assert_allclose(logp.exp().numpy() * position.groups, 1 / 5, rtol=1e-4)  # end, move, 3 recruits
         self.assertEqual(float(value), 0)
+
+
+class LeaderTest(unittest.TestCase):
+    def test_only_a_leader_who_cannot_recruit_is_waiting(self):
+        game = Namespace(map={"types": {"Kh": {"keep": True}, "Gg": {}}, "terrain": [["Kh", "Gg"]]},
+                         recruit_stats={"Spearman": {"cost": 14}})
+        leader = {"x": 1, "y": 1, "side": 1, "leader": True, "moves": 5, "reach": [[2, 1]]}
+        request = {"units": [leader], "side": 1, "gold": 13, "recruits": ["Spearman"], "recall": []}
+        self.assertEqual(waiting(request, game), {("stop", 1, 1), ("end",)})
+        self.assertEqual(waiting({**request, "gold": 14}, game), set())
+        self.assertEqual(waiting({**request, "units": [{**leader, "x": 2}]}, game), set())  # not on a keep
+        self.assertEqual(waiting({**request, "units": [{**leader, "moves": 0}]}, game), set())
 
 
 class LearnTest(unittest.TestCase):
