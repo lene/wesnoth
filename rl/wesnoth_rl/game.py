@@ -312,7 +312,7 @@ class Game:
                     continue  # still being written
                 if b"[/replay]" in data:
                     Path(self.replay_to).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy(path, self.replay_to)
+                    shutil.move(path, self.replay_to)  # not to find it again after the next scenario
                     self.replay = str(self.replay_to)
                     return
             if self._process.poll() is not None:

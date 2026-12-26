@@ -4,6 +4,7 @@
   campaign.py Two_Brothers/01_Rooting_Out_a_Mage --policy out/x/latest.pt --games 100
   campaign.py ... --starts out/starts           also keep the start of every scenario it reaches, for train.py --starts
   campaign.py ... --starts out/starts --from-starts    begin with starts kept earlier, if there are any for the scenario
+  campaign.py ... --replays out/replays         also save a replay of every scenario, in a directory for each campaign
   campaign.py ... --built-in                    the built-in AI plays; its answers to story choices are random
   campaign.py ... --games 1 --gui --delay 300   watch it in the normal game
 
@@ -49,6 +50,8 @@ def play(job):
                 began = time.monotonic()
                 row = {"campaign": seed, "scenario": game.key, "decisions": 0, "actions": Counter(), "choices": []}
                 rows.append(row)
+                if args.replays:
+                    game.replay_to = args.replays / f"campaign-{seed}" / f"{game.key.split('/')[1]}.gz"
                 while (request := game.next_request()) is not None:
                     action = policy(request, game)
                     if request["t"] == "choice":
@@ -83,6 +86,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--starts", type=Path)
     parser.add_argument("--from-starts", action="store_true")
+    parser.add_argument("--replays", type=Path, metavar="DIR")
     parser.add_argument("--gui", action="store_true")
     parser.add_argument("--delay", type=int, default=0, help="milliseconds to wait before each action")
     parser.add_argument("--out", type=Path, help="write a line for every scenario played to this file")
