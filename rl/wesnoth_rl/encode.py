@@ -28,10 +28,11 @@ PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healin
            "own", "ally", "enemy", "leader", "goal_defeat", "goal_protect", "hp", "hp_fraction", "xp_fraction", "level",
            "cost", "moves", "max_moves", "attacks_left", "light", "poisoned", "slowed", "melee", "ranged"]
           + ["deals_" + d for d in DAMAGE_TYPES] + ["resists_" + d for d in DAMAGE_TYPES]
-          + ["can_" + a for a in ABILITIES] + ["hits_" + e for e in EFFECTS] + ["loyal", "light_next", "item"])
+          + ["can_" + a for a in ABILITIES] + ["hits_" + e for e in EFFECTS] + ["loyal", "light_next", "item"]
+          + ["past_enemy", "past_gone", "past_leader", "past_goal", "past_cost"])
 PLANE = {name: i for i, name in enumerate(PLANES)}
 GLOBALS = ["turn", "turns_left", "gold", "income", "lawful_bonus", "own_units", "enemy_units", "recalls",
-           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"] + [f"lawful_bonus_in_{n}" for n in range(1, 6)]
+           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"] + [f"lawful_bonus_in_{n}" for n in range(1, 6)] + ["enemies_past"]
 FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near", "move_closer", "move_healing",
              "move_from_keep", "move_to_keep",
              "attack_damage", "attack_kill", "attack_received", "attack_death", "attack_on_goal", "attack_ranged",
@@ -43,7 +44,8 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
             + ["move_friends_touching", "move_friends_near", "move_threats", "move_threat_damage",
                "move_threat_protected", "attack_threat_damage", "attack_threat_protected"]
             + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
-            + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"])
+            + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"]
+            + ["move_past_threats", "move_past_closer"])
 FEATURE = {name: i for i, name in enumerate(FEATURES)}
 
 
@@ -340,13 +342,23 @@ def encode(request, game, banned=()):
         put("loyal", x, y, bool(s.get("loyal")))
         put("light_next", x, y, time_bonus(s["alignment"], u.get("light_next", u["light"])) / 25)
 
+    # Enemies out of sight, where they were seen last. The longer ago, the fainter.
+    past = [(p, 1 / (1 + p["age"])) for p in request.get("out_of_sight") or ()]
+    for p, fresh in past:
+        spot = cell(p["x"], p["y"])
+        for name, value in (("past_gone" if p["gone"] else "past_enemy", fresh), ("past_leader", p["leader"]),
+                            ("past_goal", p["goal"]), ("past_cost", stats[p["id"]]["cost"] / 40)):
+            planes[(PLANE[name], *spot)] = max(planes[(PLANE[name], *spot)], value)
+    past_goals = [(p["x"], p["y"]) for p, _ in past if p["goal"]]
+
     turns_left = request["max_turns"] - request["turn"] + 1 if request["max_turns"] > 0 else 100
     goal_types = {g["type"] for g in request["goals"] if g["win"]}
     coming = [b / 25 for b in request.get("coming_bonus") or ()]
     general = np.array([request["turn"] / 20, min(turns_left, 100) / 20, request["gold"] / 100, request["income"] / 20,
                         request["lawful_bonus"] / 25, len(own) / 10, len(enemies) / 10, len(request["recall"]) / 10,
                         *("defeat" in goal_types, "reach" in goal_types, "survive" in goal_types,
-                          "kill_count" in goal_types), *coming, *[0] * (5 - len(coming))], np.float32)
+                          "kill_count" in goal_types), *coming, *[0] * (5 - len(coming)),
+                        len(past) / 10], np.float32)
 
     # Legal actions
     actions, rows, groups = [], [], []
@@ -392,6 +404,12 @@ def encode(request, game, banned=()):
                 and bool(terrain.get("healing") or any("cures" in able for _, able in near)))
         feature("move_leader", any("leadership" in able and s["level"] > stats[unit["id"]]["level"] for s, able in near))
         feature("move_item", (x, y) in lying)
+        if past:
+            feature("move_past_threats", sum(fresh for p, fresh in past if distance(x, y, p["x"], p["y"])
+                                             <= stats[p["id"]]["max_moves"] + 1) / 4)
+        if past_goals:
+            closest = [min(distance(*h, *goal) for goal in past_goals) for h in ((unit["x"], unit["y"]), (x, y))]
+            feature("move_past_closer", (closest[0] - closest[1]) / 8)
 
     for u in own:
         here, s = (u["x"], u["y"]), stats[u["id"]]
