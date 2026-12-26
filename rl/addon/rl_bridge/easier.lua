@@ -39,6 +39,47 @@ local function closer(rule, ease)
 	end
 end
 
+-- Calls change(unit) for every enemy, those here now and those that come later.
+local function for_enemies(change)
+	local function once(u)
+		if not u or not wesnoth.sides.is_enemy(1, u.side) or u.variables.rl_easier then return end
+		u.variables.rl_easier = true
+		change(u)
+	end
+	for _, u in ipairs(wesnoth.units.find_on_map {}) do once(u) end
+	wesnoth.game_events.add { name = "unit placed", first_time_only = false, action = function()
+		local c = wesnoth.current.event_context
+		once(wesnoth.units.get(c.x1, c.y1))
+	end }
+end
+
+-- Enemies have fewer hitpoints, down to rule.hitpoints percent.
+local function weaker(rule, ease)
+	local share = 1 - (1 - rule.hitpoints / 100) * ease / 100
+	for_enemies(function(u)
+		local lost = u.max_hitpoints - math.max(1, math.floor(u.max_hitpoints * share + 0.5))
+		if lost == 0 then return end
+		u:add_modification("object", { { "effect", { apply_to = "hitpoints", increase_total = -lost, violate_maximum = false } } })
+		u.hitpoints = math.min(u.hitpoints, u.max_hitpoints)
+	end)
+end
+
+-- There are fewer enemies, down to rule.enemies percent. Leaders stay: beating them can be the goal.
+local function fewer(rule, ease)
+	local share, seen = 1 - (1 - rule.enemies / 100) * ease / 100, 0
+	for_enemies(function(u)
+		if u.canrecruit then return end
+		seen = seen + 1
+		if math.floor(seen * share + 1e-6) == math.floor((seen - 1) * share + 1e-6) then u:erase() end
+	end)
+end
+
+-- First the way gets longer, with few enemies. Once the start is the real one, at 50, the other enemies come back.
+local function closer_and_fewer(rule, ease)
+	closer(rule, math.max(ease * 2 - 100, 0))
+	fewer(rule, math.min(ease * 2, 100))
+end
+
 -- A side that begins with less gold and has less income.
 local function poorer(rule, ease)
 	local side = wesnoth.sides[rule.side]
@@ -47,8 +88,10 @@ local function poorer(rule, ease)
 	side.base_income = math.floor(side.base_income * part + 0.5)
 end
 
+local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer, weaker = weaker, fewer = fewer,
+	closer_and_fewer = closer_and_fewer }
+
 function M.apply(rule, ease)
-	local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer }
 	kinds[rule.kind](rule, ease)
 end
 

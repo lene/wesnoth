@@ -154,8 +154,9 @@ def learn(network, optimizer, steps, args, pool=None):
 
 def carries_over(scenario, ease):
     """Whether a game can begin with the units of an earlier win, and can hand on its own. Most easier starts change
-    where the units are or when the scenario begins, which does not go together; more turns or a poorer enemy do."""
-    return not ease or EASIER[scenario]["kind"] in ("longer", "poorer")
+    where the units are or when the scenario begins, which does not go together; more turns and
+    fewer or poorer enemies do."""
+    return not ease or EASIER[scenario]["kind"] in ("longer", "poorer", "fewer")
 
 
 def starts(level, games, rng):
@@ -248,8 +249,8 @@ def main():
     parser.add_argument("--value-weight", type=float, default=0.5)
     parser.add_argument("--keep-every", type=int, default=10, help="rounds between saved generations")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--easier", action="store_true",
-                        help="start the scenarios in goals/easier.json closer to the goal and move the start back when "
+    parser.add_argument("--easier", nargs="*", metavar="SCENARIO",
+                        help="start these scenarios, or all in goals/easier.json, closer to the goal and move the start back when "
                              "the bot wins at least half of these games")
     parser.add_argument("--ease", type=int, default=0, help="with --evaluate: 0 is the real start, 100 the easiest")
     parser.add_argument("--leader-out", type=float, default=0, metavar="SHARE",
@@ -284,7 +285,7 @@ def main():
     args.directory.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
     done, decisions = 0, 0
-    levels = {s: 100 for s in args.scenarios if args.easier and s in EASIER}
+    levels = {s: 100 for s in args.scenarios if args.easier is not None and s in (args.easier or EASIER)}
     if latest.exists():
         network, data = load(latest, device)
         done, decisions = data["round"], data["decisions"]

@@ -1,6 +1,7 @@
 {
   "Eastern_Invasion/01_Eastern_Invasion": {"kind": "shorter", "latest_turn": 7, "fewest_turns": 2},
   "Secrets of the Ancients/01_Slipping_Away": {"kind": "closer", "unit": "Ardonna", "x": 39, "y": 2, "keep_away": 1},
+  "Two_Brothers/02_The_Chase": {"kind": "fewer", "enemies": 20},
   "Two_Brothers/03_Guarded_Castle": {"kind": "longer", "extra_turns": 20},
   "Two_Brothers/04_Return_to_the_Village": {"kind": "poorer", "side": 2, "less": 80}
 }
