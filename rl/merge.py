@@ -5,7 +5,7 @@
       --teacher out/a/latest.pt Liberty/01_The_Raid The_South_Guard/01_Born_to_the_Banner \\
       --teacher out/b/latest.pt Two_Brothers/02_The_Chase@1 Two_Brothers/03_Guarded_Castle@1
 
-Each teacher plays its scenarios. The new network learns the probabilities that the teacher gave to all actions, not only the
+Each teacher plays its scenarios, and where it still practises with an easier start, mostly from there. The new network learns the probabilities that the teacher gave to all actions, not only the
 one it took, and how good it thought its position was (Rusu et al. 2015, https://arxiv.org/abs/1511.06295).
 """
 import argparse
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from train import find_starts, play, play_many, start_worker, summarize, unpack
+from train import carries_over, find_starts, play, play_many, start_worker, starts, summarize, unpack
 from wesnoth_rl.network import Network, collate, load, save
 
 _teachers = {}  # each process loads them once
@@ -74,10 +74,13 @@ def main():
     carried = find_starts(args.starts, [s for _, *scenarios in args.teacher for s in scenarios])
     lessons, tests = [], {}
     for path, *scenarios in args.teacher:
+        levels = load(path)[1].get("levels", {})
         for scenario in scenarios:
             began = time.monotonic()
-            jobs = [(path, 0, scenario, random.getrandbits(48), False, True, 0, 0, None,
-                     random.choice(carried[scenario]) if scenario in carried else None, None) for _ in range(args.games)]
+            jobs = [(path, 0, scenario, random.getrandbits(48), False, True, 0, ease, None,
+                     random.choice(carried[scenario]) if scenario in carried and carries_over(scenario, ease) else None, None, False)
+                    for ease in starts(levels.get(scenario, 0), args.games, random)]
+            random.shuffle(jobs)
             games = play_many(pool, jobs)
             print(summarize([row for row, _ in games]), f"{time.monotonic() - began:.0f} s", flush=True)
             kept = max(args.games // 12, 1)  # games to test with

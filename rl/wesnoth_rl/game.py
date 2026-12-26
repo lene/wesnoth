@@ -122,14 +122,29 @@ def _facts(start):
     return Path(f"{start}.json")
 
 
-def watch_replay(path):
-    """Opens a saved replay in the normal game and returns when the window is closed."""
-    user_dir = make_user_dir({"mode": "off"}, gui=True)
+def watch_replay(path, story=False, linger=5):
+    """Plays a saved replay in the normal game. Returns `linger` seconds after it is over, or when the window is closed.
+
+    Without `story`, messages of the story appear as chat lines instead of windows that wait for a click."""
+    user_dir = make_user_dir({"mode": "watch", "story": story}, gui=True)
     try:
         saves = user_dir / "data" / "saves"
         saves.mkdir(parents=True)
         shutil.copy(path, saves / "replay.gz")
-        subprocess.run(command(user_dir) + ["--load", "replay.gz", "--with-replay"])
+        with subprocess.Popen(command(user_dir) + ["--load", "replay.gz", "--with-replay"], stdout=subprocess.PIPE,
+                              env={**os.environ, "WESNOTH_AUTOPLAY_REPLAY": "1"}) as process:
+            try:
+                for line in process.stdout:
+                    if line.startswith(b"RL "):
+                        message = json.loads(line[3:])
+                        print(f"  {message['result']} on turn {message['turn']}", flush=True)
+                        try:
+                            process.wait(linger)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        break
+            finally:
+                process.terminate()
     finally:
         shutil.rmtree(user_dir, ignore_errors=True)
 
