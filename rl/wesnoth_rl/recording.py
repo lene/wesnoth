@@ -1,24 +1,33 @@
-"""Saves games of the built-in AI and turns them into examples for learning."""
+"""Saves games of the built-in AI, or of a network, and turns them into examples for learning."""
 import gzip
 import json
 import os
 from types import SimpleNamespace
 
 from .encode import encode
-from .game import Game
+from .game import Game, words
 from .goals import current_goals
+from .random_policy import RandomPolicy
 
 
-def record_game(scenario, path, **options):
-    """Lets the built-in AI play one game and writes all messages to `path` (.jsonl.gz). Returns the result."""
-    messages = []
-    with Game(*scenario.split("/"), mode="record", on_message=messages.append, **options) as game:
-        if game.next_request() is not None:
-            raise RuntimeError("a recorded game asked for an action")
+def record_game(scenario, path, policy=None, **options):
+    """Plays one game and writes all messages to `path` (.jsonl.gz). Returns the result. Without a policy the built-in AI
+    plays; choices that the story leaves to the player are then random, and not examples for learning."""
+    messages, choose = [], RandomPolicy()
+    with Game(*scenario.split("/"), mode="policy" if policy else "record", on_message=messages.append, **options) as game:
+        messages.append({"t": "scenario", "scenario": scenario, "heard": sorted(game.heard)})
+        while (request := game.next_request()) is not None:
+            if policy:
+                action = policy(request, game)
+                messages.append({"t": "demo", "action": ["choose", action] if request["t"] == "choice" else action})
+            elif request["t"] == "choice":
+                action = choose(request, game)
+            else:
+                raise RuntimeError("a recorded game asked for an action")
+            game.reply(action)
         result = game.result
     new = f"{path}.new"
     with gzip.open(new, "wt", compresslevel=5) as f:
-        f.write(json.dumps({"t": "scenario", "scenario": scenario}) + "\n")
         for message in messages:
             f.write(json.dumps(message, separators=(",", ":")) + "\n")
     os.replace(new, path)
@@ -26,8 +35,8 @@ def record_game(scenario, path, **options):
 
 
 def examples(path):
-    """Yields (what the side saw, game, action of the built-in AI) for each decision of a recorded game."""
-    game, seen, scenario = SimpleNamespace(map=None, unit_stats={}, recruit_stats={}), None, None
+    """Yields (what the side saw, game, action) for each decision of a recorded game."""
+    game, seen, scenario = SimpleNamespace(map=None, unit_stats={}, recruit_stats={}, heard=set()), None, None
     attack = None  # one that did not say which weapon; the next message does
     with gzip.open(path, "rt") as f:
         for line in f:
@@ -38,14 +47,18 @@ def examples(path):
                 attack = None
             if kind == "scenario":
                 scenario = message["scenario"]
+                game.heard.update(message.get("heard", ()))
             elif kind == "map":
                 game.map = message
             elif kind == "stats":
                 game.unit_stats[message["id"]] = message
             elif kind == "recruit":
                 game.recruit_stats[message["type"]] = message
-            elif kind == "obs":
-                message["goals"] = current_goals(scenario, message, game.map, game.unit_stats)
+            elif kind == "heard":
+                game.heard.update(words(message["message"]))
+            elif kind in ("obs", "choice"):
+                state = message if kind == "obs" else message["state"]
+                state["goals"] = current_goals(scenario, state, game.map, game.unit_stats)
                 seen = message
             elif kind == "demo":
                 action = tuple(message["action"])

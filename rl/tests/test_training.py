@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
+from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.encode import Surroundings, FEATURE, FEATURES, PLANE, Progress, _add_options, cell, distances, encode, errands  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
@@ -188,6 +189,20 @@ class ChoiceTest(unittest.TestCase):
         _add_options(choice, state, Namespace(heard={"the", "password", "is", "swordfish"}), add,
                      lambda name, value: rows[-1].update({name: value}))
         self.assertEqual([r["option_heard"] for r in rows], [0, 1])
+
+
+class RecordingTest(unittest.TestCase):
+    def test_a_recorded_network_did_what_the_recording_says(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = LearnedPolicy(Network(16, 2), seed=1, record=(record := []))
+            record_game("RL_Test/rl_test", f"{tmp}/1.jsonl.gz", policy)
+            found = list(encoded_examples(f"{tmp}/1.jsonl.gz"))
+        self.assertGreater(len(found), 0)
+        self.assertEqual(len(found), len(record))
+        for (position, numbers, _), (_, seen, index, *_) in zip(found, record):
+            self.assertEqual(numbers, [index])
+            np.testing.assert_array_equal(position.features, seen.features)
+            np.testing.assert_array_equal(position.planes, seen.planes)
 
 
 class NetworkTest(unittest.TestCase):
