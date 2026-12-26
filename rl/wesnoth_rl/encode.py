@@ -19,6 +19,13 @@ from .hexes import distance, neighbours
 DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
 KINDS = ["end", "move", "attack", "recruit", "recall", "stop", "choose"]
 WORD_FEATURES = 16
+ABILITIES = ["heals", "cures", "regenerates", "leadership", "skirmisher", "hides", "resistance", "illuminates", "teleport"]
+# What weapon specials do, by the names in data/core. Campaigns can have others, which the network does not see.
+SPECIALS = {"poison": "poison", "slow": "slow", "drains": "drain", "magical": "sure", "marksman": "sure",
+            "firststrike": "first", "charge": "charge", "backstab": "backstab", "berserk": "berserk",
+            "petrifies": "petrify"}
+EFFECTS = list(dict.fromkeys(SPECIALS.values()))
+LASTING = ["poison", "slow", "petrify"]  # these matter after the fight, so the odds do not show them
 IMPASSABLE = 6  # movement costs are cut off here
 
 PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healing", "village_own", "village_not_own",
@@ -26,10 +33,11 @@ PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healin
            "goal_reach", "goal_block", "goal_distance",
            "own", "ally", "enemy", "leader", "goal_defeat", "goal_protect", "hp", "hp_fraction", "xp_fraction", "level",
            "cost", "moves", "max_moves", "attacks_left", "light", "poisoned", "slowed", "melee", "ranged"]
-          + ["deals_" + d for d in DAMAGE_TYPES] + ["resists_" + d for d in DAMAGE_TYPES])
+          + ["deals_" + d for d in DAMAGE_TYPES] + ["resists_" + d for d in DAMAGE_TYPES]
+          + ["can_" + a for a in ABILITIES] + ["hits_" + e for e in EFFECTS] + ["loyal", "light_next", "item"])
 PLANE = {name: i for i, name in enumerate(PLANES)}
 GLOBALS = ["turn", "turns_left", "gold", "income", "lawful_bonus", "own_units", "enemy_units", "recalls",
-           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"]
+           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"] + [f"lawful_bonus_in_{n}" for n in range(1, 6)]
 FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near", "move_closer", "move_healing",
              "move_from_keep", "move_to_keep",
              "attack_damage", "attack_kill", "attack_received", "attack_death", "attack_on_goal", "attack_ranged",
@@ -43,7 +51,10 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
             + [f"option_word_{i}" for i in range(WORD_FEATURES)]
             + ["move_errand_closer", "move_errand_arrives"]
             + ["move_friends_touching", "move_friends_near", "move_threats", "move_threat_damage",
-               "move_threat_protected"])
+               "move_threat_protected"]
+            + ["move_errand_done"]
+            + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
+            + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"])
 FEATURE = {name: i for i, name in enumerate(FEATURES)}
 
 
@@ -86,6 +97,21 @@ def strength(attacks):
             i = 2 + DAMAGE_TYPES.index(a["type"])
             out[i] = max(out[i], total)
     return out
+
+
+def talents(stats):
+    """What abilities and weapon specials a unit has, in the order of ABILITIES and then EFFECTS. Healing has a strength."""
+    able, out = stats.get("effects") or {}, np.zeros(len(ABILITIES) + len(EFFECTS), np.float32)
+    for i, a in enumerate(ABILITIES):
+        out[i] = able[a] / 8 if a in ("heals", "regenerates") and a in able else a in able
+    for a in stats.get("attacks", []):
+        for special in effects_of(a):
+            out[len(ABILITIES) + EFFECTS.index(special)] = 1
+    return out
+
+
+def effects_of(attack):
+    return {SPECIALS[s] for s in attack.get("specials") or () if s in SPECIALS}
 
 
 def expected_damage(attack, stats, light, target_stats, target_terrain):
@@ -263,6 +289,10 @@ def encode(request, game, banned=()):
         for x, y in u["reach"]:
             put("reachable", x, y)
 
+    lying = {(x, y) for x, y, image in board.get("items") or () if image.startswith("items/")}  # not signposts and scenery
+    for x, y in lying:
+        put("item", x, y)
+
     # Goals and units
     protect, defeat = set(), set()
     for goal in request["goals"]:
@@ -296,13 +326,19 @@ def encode(request, game, banned=()):
         planes[first:first + len(power), row, column] = power
         for i, d in enumerate(DAMAGE_TYPES):
             put("resists_" + d, x, y, s["resist"].get(d, 0) / 100)
+        first = PLANE["can_" + ABILITIES[0]]
+        able = talents(s)
+        planes[first:first + len(able), row, column] = able
+        put("loyal", x, y, bool(s.get("loyal")))
+        put("light_next", x, y, time_bonus(s["alignment"], u.get("light_next", u["light"])) / 25)
 
     turns_left = request["max_turns"] - request["turn"] + 1 if request["max_turns"] > 0 else 100
     goal_types = {g["type"] for g in request["goals"] if g["win"]}
+    coming = [b / 25 for b in request.get("coming_bonus") or ()]
     general = np.array([request["turn"] / 20, min(turns_left, 100) / 20, request["gold"] / 100, request["income"] / 20,
                         request["lawful_bonus"] / 25, len(own) / 10, len(enemies) / 10, len(request["recall"]) / 10,
                         *("defeat" in goal_types, bool({"reach", "explore"} & goal_types), "survive" in goal_types,
-                          "kill_count" in goal_types)], np.float32)
+                          "kill_count" in goal_types), *coming, *[0] * (5 - len(coming))], np.float32)
 
     # Legal actions
     actions, rows, groups = [], [], []
@@ -349,6 +385,18 @@ def encode(request, game, banned=()):
         feature("move_threat_damage", danger)
         feature("move_threat_protected", danger * (unit["id"] in protect))
 
+    helpers = [(u, stats[u["id"]], stats[u["id"]].get("effects") or {}) for u in units if not u["enemy"]]
+    helpers = [(u, s, able) for u, s, able in helpers if "heals" in able or "cures" in able or "leadership" in able]
+
+    def company(unit, x, y, terrain):
+        """What friends next to this hex, and what lies there, would do for the unit."""
+        near = [(s, able) for u, s, able in helpers if u is not unit and distance(x, y, u["x"], u["y"]) == 1]
+        feature("move_healer", max((able.get("heals", 0) for _, able in near), default=0) / 8)
+        feature("move_cure", "poisoned" in unit["status"]
+                and bool(terrain.get("healing") or any("cures" in able for _, able in near)))
+        feature("move_leader", any("leadership" in able and s["level"] > stats[unit["id"]]["level"] for s, able in near))
+        feature("move_item", (x, y) in lying)
+
     for u in own:
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
@@ -362,6 +410,7 @@ def encode(request, game, banned=()):
             feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(*here)) / 3)
             feature("move_healing", (types.get(here_code, {}).get("healing") or 0) / 8)
             surroundings(look, u, here, s["defense"].get(here_code, 0))
+            company(u, *here, types.get(here_code, {}))
             feature("move_from_keep", on_keep)
             feature("move_to_keep", on_keep)
         for x, y in u["reach"]:
@@ -378,11 +427,13 @@ def encode(request, game, banned=()):
             if wins:
                 feature("move_closer", (far - away[cell(x, y)]) / 8)
             feature("move_healing", (info.get("healing") or 0) / 8)
+            company(u, x, y, info)
             if u["id"] in ways:
                 way = ways[u["id"]]
                 gain = way.get(here, 999) - way.get((x, y), 999)
                 feature("move_errand_closer", max(-2, min(2, gain / max(s["max_moves"], 1))))
                 feature("move_errand_arrives", way.get((x, y), 999) <= 1)
+                feature("move_errand_done", way.get((x, y), 999) == 0)
             if u["leader"]:
                 feature("move_from_keep", bool(types.get(here_code, {}).get("keep")))
                 feature("move_to_keep", bool(info.get("keep")))
@@ -408,6 +459,8 @@ def encode(request, game, banned=()):
             feature("attack_death_chance", death)
             feature("attack_dealt", damage / 20)
             feature("attack_taken", taken / 20)
+            for effect in effects_of(attack).intersection(LASTING):
+                feature("attack_" + effect, 1)
 
     def new_unit(action, s, hp, price):
         x, y = action[2:]
@@ -419,6 +472,10 @@ def encode(request, game, banned=()):
         feature("unit_level", s["level"] / 3)
         power = strength(s.get("attacks", []))
         current[FEATURE["unit_melee"]:FEATURE["unit_melee"] + len(power)] = power
+        able, first = talents(s), FEATURE["unit_can_" + ABILITIES[0]]
+        current[first:first + len(able)] = able
+        feature("unit_loyal", bool(s.get("loyal")))
+        feature("unit_xp", s.get("xp", 0) / max(s.get("max_xp", 1), 1))
 
     for x, y in request["recruit_hexes"]:
         for name in request["recruits"]:
