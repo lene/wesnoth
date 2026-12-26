@@ -35,6 +35,7 @@ From the top folder of the repository:
     python3 play.py Two_Brothers/01_Rooting_Out_a_Mage --gui --delay 300    # watch in the normal game
     python3 play.py Two_Brothers/01_Rooting_Out_a_Mage --record out.jsonl   # record the built-in AI
     python3 play.py --watch replay.gz                                       # watch a saved replay
+    python3 play.py --watch campaign.zip                                    # watch all replays in it, one after the other
     python3 check.py --games 100 --out /tmp/check                           # many games, checked for hidden-unit leaks
     python3 benchmark.py --out result.json                                  # speed, and how often the built-in AI wins
     python3 -m unittest discover -s tests
