@@ -333,7 +333,8 @@ class SightTest(unittest.TestCase):
             self.assertEqual([seen(n, "Gweddry") for n in ("can_heals", "can_leadership", "hits_sure")], [0, 1, 0])
             # The scenario begins at dusk.
             self.assertEqual([seen(n, "Gweddry") for n in ("light", "light_next")], [0, -1])
-            np.testing.assert_array_equal(position.globals[-5:], [-1, -1, 0, 1, 1])
+            first = GLOBALS.index("lawful_bonus_in_1")
+            np.testing.assert_array_equal(position.globals[first:first + 5], [-1, -1, 0, 1, 1])
             # Only friends next to the healer see him as one.
             healed = {actions[i][-2:] for i in np.flatnonzero(position.features[:, FEATURE["move_healer"]])}
             dacyn = units["Dacyn"]
