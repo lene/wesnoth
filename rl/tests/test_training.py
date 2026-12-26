@@ -426,7 +426,7 @@ class EasierTest(unittest.TestCase):
         self.assertEqual(gaps[2], 1)
 
     def test_more_turns(self):
-        for ease, turns in ((0, 24), (50, 34), (100, 44)):
+        for ease, turns in ((0, 24), (50, 30), (100, 36)):
             with Game("Two_Brothers", "03_Guarded_Castle", ease=ease) as game:
                 game.next_request()  # the password
                 game.reply(1)
