@@ -34,6 +34,13 @@
     {"text": "Death of Deoran", "type": "keep_alive", "units": ["Deoran"]},
     {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]}
   ],
+  "The_South_Guard/02_Proven_by_the_Sword": [
+    {"text": "Bring Deoran to the Citadel of Westin", "type": "reach", "units": ["Deoran"], "label": "Westin"},
+    {"text": "Defeat Urza Nalmath", "type": "defeat", "units": ["Urza Nalmath"]},
+    {"text": "Death of Deoran", "type": "keep_alive", "units": ["Deoran"]},
+    {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]},
+    {"text": "Death of Minister Hylas", "type": "keep_alive", "units": ["Minister Hylas"]}
+  ],
   "Secrets of the Ancients/01_Slipping_Away": [
     {"text": "Move Ardonna to the signpost", "type": "reach", "units": ["Ardonna"], "item": "signpost"},
     {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
@@ -46,6 +53,11 @@
   "Liberty/01_The_Raid": [
     {"text": "Defeat all of the Goblin marauders", "type": "defeat", "all_enemies": true},
     {"text": "Goblins reach the village of Dallben", "type": "block_enemies", "label": "Dallben"},
+    {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
+    {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]}
+  ],
+  "Liberty/02_Civil_Disobedience": [
+    {"text": "Kill the Wesnoth army captain, Tarwen", "type": "defeat", "units": ["Tarwen"]},
     {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
     {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]}
   ],

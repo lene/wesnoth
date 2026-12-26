@@ -4,10 +4,13 @@
 The Auto Scaling group replaces the machine whenever it disappears, so this program has to stop the group itself:
 when training is finished, after MAX_ATTEMPTS starts in a row without a finished round, or if no end date is set.
 """
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -101,8 +104,20 @@ def prepare(bucket):
         bucket.write(key, Path("/tmp/wesnoth.gz").read_bytes())
 
 
+def pack_starts(directory, target):
+    """Training goes on meanwhile, so files can vanish. New ones only get their name when they are complete."""
+    with tarfile.open(target, "w") as tar:  # they are compressed already
+        for path in sorted(directory.rglob("*.gz")):
+            try:
+                for file in (Path(f"{path}.json"), path):
+                    tar.add(file, file.relative_to(directory.parent))
+            except FileNotFoundError:
+                pass
+
+
 class Progress:
-    """Copies the files of a training directory to the bucket whenever they change."""
+    """Copies the files of a training directory to the bucket whenever they change, and the starts of later scenarios
+    whenever there is a new network. Those have to be in "starts" in that directory (train.py out/x --starts out/x/starts)."""
 
     def __init__(self, bucket, name, directory):
         self.bucket, self.prefix, self.directory, self.seen = bucket, f"runs/{name}/", directory, {}
@@ -114,6 +129,11 @@ class Progress:
             if data:
                 (self.directory / name).write_bytes(data)
                 self.seen[name] = (self.directory / name).stat().st_mtime_ns
+        starts = self.bucket.read(self.prefix + "starts.tar")
+        if starts:
+            shutil.rmtree(self.directory / "starts", ignore_errors=True)
+            with tarfile.open(fileobj=io.BytesIO(starts)) as tar:
+                tar.extractall(self.directory, filter="data")
         say("continuing saved progress" if "latest.pt" in self.seen else "nothing saved yet, starting from the beginning")
 
     def save(self):
@@ -127,6 +147,10 @@ class Progress:
                 self.bucket.write(self.prefix + path.name, path.read_bytes())
                 self.seen[path.name] = changed
                 new |= path.name == "latest.pt"
+        if new and (self.directory / "starts").exists():
+            packed = self.directory / "starts.tar"
+            pack_starts(self.directory / "starts", packed)
+            self.bucket.write(self.prefix + packed.name, packed.read_bytes())
         return new
 
 

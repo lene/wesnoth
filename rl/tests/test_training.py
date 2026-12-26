@@ -12,7 +12,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, recent_wins,  # noqa: E402
-                   share_games, start_worker, starts)  # noqa: E402
+                   share_games, start_worker, starts, with_difficulty)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
@@ -378,20 +378,27 @@ class ErrandInGameTest(unittest.TestCase):
 
 
 class StartsTest(unittest.TestCase):
+    def test_difficulty_of_one_scenario(self):
+        self.assertEqual(with_difficulty("A/b@1", 2), ("A/b", 1))
+        self.assertEqual(with_difficulty("A/b", 2), ("A/b", 2))
+
     def test_a_win_makes_a_start_for_the_next_scenario(self):
         with tempfile.TemporaryDirectory() as tmp:
             network, tmp = f"{tmp}/n.pt", Path(tmp)
             save(network, Network(16, 2))
             following = ["RL_Test/rl_second"]
             for seed in range(20):  # the network knows nothing, but the enemy is weak
-                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp))
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, (tmp, following)))
                 if row["result"] == "victory":
                     break
             self.assertEqual(row["result"], "victory")
             self.assertEqual(len(steps), row["decisions"])
             (start,) = find_starts(tmp, following)[following[0]]
-            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp))
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, (tmp, following)))
             self.assertIn(row["result"], ("victory", "defeat"))
+            row, _ = play((network, 0, "RL_Test/rl_test@1", seed, False, True, 0, 0, None, None, (tmp, following)))
+            self.assertIn(row["result"], ("victory", "defeat"))  # a win leads to rl_second@1, which nobody asked for
+            self.assertFalse((tmp / "RL_Test" / "rl_second@1").exists())
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)
 

@@ -73,7 +73,9 @@ that are left go into the next scenario. With `--starts`, both programs keep the
 and `train.py` begins each game with a random one of these. A scenario that has no start yet begins as if it were the first.
 
 `--difficulty 1` plays the easiest version. Without it, Wesnoth uses "NORMAL", also for campaigns that have no such
-difficulty: Two Brothers is then as hard as its difficulty 2, "Challenging".
+difficulty: Two Brothers is then as hard as its difficulty 2, "Challenging". For `train.py`, a scenario can also have its own
+difficulty, such as `Two_Brothers/02_The_Chase@1`. Its starts are then in a directory with that name, and a win leads to
+the next scenario with the same ending.
 
 `RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.
 
@@ -87,6 +89,7 @@ Auto Scaling group that replaces the machine when AWS takes it back. Then:
 
     aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120
     aws/group.py start better --network out/better/latest.pt -- --progress 0 ...  # goes on from a network made here
+    aws/group.py start both --network ... --starts starts.tar -- --starts out/both/starts ...  # with later scenarios
     aws/group.py status --log 2000
     aws/group.py fetch out/tiny
     aws/group.py stop
@@ -132,7 +135,6 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - Later scenarios started without `--starts` lack the veterans and gold a player would bring.
 - The texts shown between scenarios are skipped, so the network never hears them. Hints in the objectives are not used.
 - `campaign.py --gui` has not been tried yet. After a victory, Wesnoth waits for a click before the next scenario.
-- `aws/worker.py` does not save the directory given with `--starts` yet.
 - Right-click menu actions that some scenarios add are not available to the program.
 - When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
 - Networks trained before December 25, 2026 pick story choices and level-ups at random until they are trained further.

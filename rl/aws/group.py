@@ -80,6 +80,8 @@ def start(args):
         if read(bucket, f"runs/{args.name}/latest.pt"):
             raise SystemExit(f"{args.name} already has a network, choose another name")
         write(bucket, f"runs/{args.name}/latest.pt", args.network.read_bytes())
+    if args.starts:
+        write(bucket, f"runs/{args.name}/starts.tar", args.starts.read_bytes())
     write(bucket, "run.json", json.dumps({"name": args.name, "branch": args.branch, "arguments": args.arguments}).encode())
     write(bucket, f"runs/{args.name}/attempts", b"0")
     aws("autoscaling", "set-desired-capacity", "--auto-scaling-group-name", GROUP, "--desired-capacity", "1")
@@ -132,6 +134,8 @@ def main():
     p.add_argument("--hours", type=float, default=MAX_HOURS, help="AWS stops the group after this time")
     p.add_argument("--branch", default="claude/project-thread-isbexi")
     p.add_argument("--network", type=Path, help="begin with this file, made by train.py --start ... --rounds 0")
+    p.add_argument("--starts", type=Path, help="begin with these starts of later scenarios: a .tar file with a directory "
+                                               "\"starts\", as fetch gets it. The run needs --starts out/NAME/starts too")
     p.add_argument("arguments", nargs="*", help="for train.py")
     p.set_defaults(run=start)
     p = commands.add_parser("status")

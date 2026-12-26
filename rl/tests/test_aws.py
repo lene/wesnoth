@@ -78,6 +78,20 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((self.wanted(), self.rounds("t1")), (0, [1, 2]))
         self.clear_disk("t1")
 
+    def test_starts_of_later_scenarios_survive(self):
+        directory = self.worker.REPOSITORY / "rl" / "out" / "t4"
+        kept = directory / "starts" / "RL_Test" / "rl_second" / "a.gz"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"a save")
+        Path(f"{kept}.json").write_text("{}")
+        self.start("t4", ["--rounds", "0", *FAST])
+        self.run_worker()
+        self.clear_disk("t4")
+        self.start("t4", ["--rounds", "0", *FAST])
+        self.run_worker()
+        self.assertEqual((kept.read_bytes(), Path(f"{kept}.json").read_text()), (b"a save", "{}"))
+        self.clear_disk("t4")
+
     def test_gives_up_after_three_failed_starts(self):
         self.start("t2", ["--no-such-option"])
         self.run_worker()
