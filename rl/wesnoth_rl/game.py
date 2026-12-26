@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 from .goals import current_goals
+from .memory import Memory
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ADDONS = ROOT / "rl" / "addon"
@@ -141,6 +142,7 @@ class Game:
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
         self.map, self.unit_stats, self.recruit_stats = None, {}, {}
+        self.memory = Memory()
         self.start = self.result = self.last_result = self.replay = None
         self.heard = set()  # every word of the story so far, also from the scenarios before this one
         self._buffer, self._waiting = b"", False
@@ -222,6 +224,8 @@ class Game:
             self.unit_stats[message["id"]] = message
         elif kind == "recruit":
             self.recruit_stats[message["type"]] = message
+        elif kind == "died":
+            self.memory.died(message["id"])
         elif kind == "heard":
             self.heard.update(words(message["message"]))
         elif kind == "res":
@@ -241,6 +245,7 @@ class Game:
                 self._waiting = True
                 seen = message if message["t"] == "obs" else message["state"]
                 seen["goals"] = current_goals(self.key, seen, self.map, self.unit_stats)
+                seen["out_of_sight"] = self.memory.recall(seen)
                 return message
         return None
 
@@ -272,7 +277,7 @@ class Game:
         if self.result["next"] in ("", "null"):
             return False
         self.key = f"{self.key.split('/')[0]}/{self.result['next']}"
-        self.map, self.unit_stats, self.recruit_stats = None, {}, {}
+        self.map, self.unit_stats, self.recruit_stats, self.memory = None, {}, {}, Memory()
         self.start = self.result = self.last_result = self.replay = None
         return True
 

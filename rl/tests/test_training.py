@@ -19,6 +19,7 @@ from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progre
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
+from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
 
@@ -339,6 +340,48 @@ class SightTest(unittest.TestCase):
             self.assertTrue(healed)
             self.assertLessEqual(healed, set(neighbours(dacyn["x"], dacyn["y"])))
             self.assertEqual(request["leaked"], 0)
+
+
+class MemoryTest(unittest.TestCase):
+    GOALS = [{"win": True, "type": "defeat", "units": ["Boss"]}]
+
+    def look(self, turn, enemies, fog):
+        """An observation on a map of 3 x 1 hexes; `fog` has a 1 for each hex out of sight."""
+        units = [{"id": i, "x": x, "y": 1, "enemy": True, "leader": i == "Boss"} for i, x in enemies.items()]
+        return {"turn": turn, "units": units, "fog": [fog], "goals": self.GOALS}
+
+    def test_enemies_out_of_sight(self):
+        memory = Memory()
+        self.assertEqual(memory.recall(self.look(1, {"Boss": 3, "Rat": 2}, "000")), [])
+        boss, rat = memory.recall(self.look(3, {}, "001"))
+        self.assertEqual([boss[k] for k in ("id", "x", "age", "gone", "leader", "goal")], ["Boss", 3, 2, False, True, True])
+        self.assertEqual([rat[k] for k in ("id", "x", "age", "gone", "leader", "goal")], ["Rat", 2, 2, True, False, False])
+        # Seen again, elsewhere.
+        self.assertEqual([p["id"] for p in memory.recall(self.look(4, {"Rat": 1}, "001"))], ["Boss"])
+        self.assertEqual([p["x"] for p in memory.recall(self.look(5, {}, "111"))], [3, 1])
+        # What left its place is forgotten after a while, what may still be there is not.
+        self.assertEqual([p["id"] for p in memory.recall(self.look(5 + FORGET, {}, "001"))], ["Boss"])
+        memory.died("Boss")
+        self.assertEqual(memory.recall(self.look(20, {}, "001")), [])
+
+    def test_the_network_sees_what_is_remembered(self):
+        with Game("RL_Test", "rl_tiny") as game:
+            request = game.next_request()
+            foe = next(u for u in request["units"] if u["enemy"])
+            self.assertEqual(request["out_of_sight"], [])
+            hidden = {**request, "turn": 2, "units": [u for u in request["units"] if not u["enemy"]],
+                      "fog": ["1" * game.map["w"]] * game.map["h"]}
+            hidden["out_of_sight"] = game.memory.recall(hidden)
+            position, actions = encode(hidden, game)
+            spot = cell(foe["x"], foe["y"])
+            self.assertEqual([position.planes[(PLANE[n], *spot)] for n in ("enemy", "past_enemy", "past_gone", "past_goal")],
+                             [0, 0.5, 0, 1])
+            closer = position.features[:, FEATURE["move_past_closer"]]
+            hero = next(u for u in request["units"] if u["id"] == "Hero")
+            for value, action in zip(closer, actions):
+                if action[0] == "move":
+                    gain = distance(hero["x"], hero["y"], foe["x"], foe["y"]) - distance(*action[3:], foe["x"], foe["y"])
+                    self.assertAlmostEqual(value, gain / 8)
 
 
 class ErrandInGameTest(unittest.TestCase):

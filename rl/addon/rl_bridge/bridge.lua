@@ -4,6 +4,7 @@
 --   obs                          asks for an action, unless demo is set
 --   choice                       asks for the number of an option (story choice, other dialog or level-up); `state` is
 --                                what the side sees at that moment, without the possible moves and attacks
+--   died                         the side has seen an enemy die
 --   heard                        a message of the story, without a choice
 --   res                          result of the last action
 --   demo                         an action of the built-in AI, taken in the obs just before it
@@ -207,6 +208,12 @@ M.preload = guarded(function()
 		else
 			local by = ctx.x2 and wesnoth.units.get(ctx.x2, ctx.y2)
 			if by and is_player(by.side) then count.killed = count.killed + 1 end
+			for _, side in ipairs(player_sides()) do
+				if wesnoth.sides.is_enemy(side, u.side) and not observe.fogged(side, u.x, u.y) then
+					send { t = "died", id = u.id }
+					break
+				end
+			end
 		end
 	end)
 	on("post advance", function()
