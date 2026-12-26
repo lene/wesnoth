@@ -182,9 +182,14 @@ def drop_old_starts(directory, scenarios, keep=200):
             Path(f"{path}.json").unlink(missing_ok=True)
 
 
+def wins_at(level, rows):
+    """For every finished game that began at this level: whether it was won."""
+    return [r["result"] == "victory" for r in rows if r["ease"] == level and r["result"] != "failed"]
+
+
 def next_level(level, rows):
     """Closer to the real start when the bot wins often enough from the current level, back when it hardly ever does."""
-    here = [r["result"] == "victory" for r in rows if r["ease"] == level and r["result"] != "failed"]
+    here = wins_at(level, rows)
     if not level or len(here) < 8:
         return level
     wins = sum(here) / len(here)
@@ -328,7 +333,9 @@ def main():
         decisions += len(steps)
         row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, pool if device == "cpu" else None),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
-               "scenarios": summarize([r for r, _ in results]), **({"levels": levels} if levels else {}),
+               "scenarios": summarize([r for r, _ in results]),
+               **({"levels": levels, "at_level": {s: [sum(won), len(won)] for s, level in levels.items()
+                                                  for won in [wins_at(level, [r for r, _ in results if r["scenario"] == s])]}} if levels else {}),
                **({"starts": {s: len(paths) for s, paths in carried.items()}} if args.starts else {})}
         drop_old_starts(args.starts, args.scenarios)
         levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
