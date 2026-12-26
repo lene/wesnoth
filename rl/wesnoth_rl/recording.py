@@ -5,7 +5,7 @@ import os
 from types import SimpleNamespace
 
 from .encode import encode
-from .game import Game, words
+from .game import Game, read_stats, words
 from .goals import current_goals
 from .memory import Memory
 from .random_policy import RandomPolicy
@@ -53,7 +53,7 @@ def examples(path):
             elif kind == "map":
                 game.map = message
             elif kind == "stats":
-                game.unit_stats[message["id"]] = message
+                game.unit_stats[message["id"]] = read_stats(message)
             elif kind == "recruit":
                 game.recruit_stats[message["type"]] = message
             elif kind == "died":

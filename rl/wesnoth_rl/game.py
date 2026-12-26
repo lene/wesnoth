@@ -47,6 +47,13 @@ def _lua(value):
     return str(int(value))
 
 
+def read_stats(message):
+    """Lua cannot tell an empty table from an empty list. Some helper units that dialogs create cannot move anywhere."""
+    for key in ("move_cost", "defense"):
+        message[key] = message[key] or {}
+    return message
+
+
 def words(text):
     return re.findall(r"\w+", text.lower())
 
@@ -221,7 +228,7 @@ class Game:
         elif kind == "map":
             self.map = message
         elif kind == "stats":
-            self.unit_stats[message["id"]] = message
+            self.unit_stats[message["id"]] = read_stats(message)
         elif kind == "recruit":
             self.recruit_stats[message["type"]] = message
         elif kind == "died":

@@ -16,6 +16,7 @@ from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_l
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
+from wesnoth_rl.game import read_stats  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
@@ -297,6 +298,12 @@ class LearnTest(unittest.TestCase):
             self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
+
+
+class HelperUnitTest(unittest.TestCase):
+    def test_a_unit_that_cannot_move_anywhere(self):
+        stats = read_stats({"move_cost": [], "defense": [], "max_moves": 1})
+        self.assertEqual((stats["move_cost"], stats["defense"]), ({}, {}))
 
 
 class SightTest(unittest.TestCase):
