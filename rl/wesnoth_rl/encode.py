@@ -83,14 +83,6 @@ def distances(hexes, rows, columns):
     return np.maximum(np.maximum(abs(down), abs(right)), abs(right - down)).min(0)
 
 
-def distances(hexes, rows, columns):
-    """For every cell, the hexes between it and the nearest of these hexes, as distance() would say."""
-    places = np.array([cell(*h) for h in hexes], np.int32)
-    down = places[:, 0, None, None] - np.arange(rows)[None, :, None]
-    right = places[:, 1, None, None] - np.arange(columns)[None, None, :]
-    return np.maximum(np.maximum(abs(down), abs(right)), abs(right - down)).min(0)
-
-
 def time_bonus(alignment, light):
     """Percent of extra damage at this light level."""
     return {"lawful": light, "chaotic": -light, "liminal": -abs(light)}.get(alignment, 0)
