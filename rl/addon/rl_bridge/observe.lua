@@ -55,6 +55,26 @@ local function attacks_of(u)
 	return out
 end
 
+-- What the abilities of a unit or unit type do, by their kind and not by their name: campaigns have their own names.
+local function effects(cfg)
+	local out = {}
+	for _, ability in ipairs(wml.get_child(cfg, "abilities") or {}) do
+		local kind, a = ability[1], ability[2]
+		if kind == "heals" then
+			out.heals = math.max(out.heals or 0, tonumber(a.value) or 0)
+			if a.poison == "cured" then out.cures = 1 end
+		elseif kind == "regenerate" then out.regenerates = math.max(out.regenerates or 0, tonumber(a.value) or 0)
+		else out[kind] = 1 end
+	end
+	return out
+end
+
+local function is_loyal(u)
+	if u.upkeep == "loyal" then return true end
+	for _, id in ipairs(u.traits) do if id == "loyal" then return true end end
+	return false
+end
+
 -- What the help and the unit sidebar show. `codes` are the terrain codes on the known map.
 function M.unit_stats(u, codes)
 	local move, defense, resist = {}, {}, {}
@@ -65,6 +85,7 @@ function M.unit_stats(u, codes)
 	for _, d in ipairs(DAMAGE_TYPES) do resist[d] = u:resistance_against(d) end
 	return { type = u.type, level = u.level, cost = u.cost, alignment = u.alignment, race = u.race,
 		max_moves = u.max_moves, abilities = u.abilities, traits = u.traits, advances_to = u.advances_to,
+		effects = effects(u.__cfg), loyal = is_loyal(u),
 		attacks = attacks_of(u), move_cost = move, defense = defense, resist = resist }
 end
 
@@ -72,7 +93,7 @@ function M.recruit_stats(id)
 	local ut = wesnoth.unit_types[id]
 	return { cost = ut.cost, level = ut.level, max_hp = ut.max_hitpoints, max_moves = ut.max_moves,
 		max_xp = ut.max_experience, alignment = ut.alignment, race = ut.race, abilities = ut.abilities,
-		advances_to = ut.advances_to, attacks = attacks_of(ut) }
+		advances_to = ut.advances_to, attacks = attacks_of(ut), effects = effects(ut.__cfg) }
 end
 
 -- What the side can recruit: its own list, plus what single leaders can recruit in addition.
@@ -164,11 +185,20 @@ function M.state(side, map)
 		if u.side == side then own[#own + 1] = u end
 		if wesnoth.sides.is_enemy(side, u.side) and not u.status.petrified then enemy_at[key] = u end
 	end
+	-- The game shows the whole schedule, so players know when night falls. There is no time after the last turn.
+	local turn, last = wesnoth.current.turn, wesnoth.scenario.turns
+	local function bonus(hex, ahead)
+		if last > 0 and turn + ahead > last then return nil end
+		return wesnoth.schedule.get_time_of_day(hex, turn + ahead).lawful_bonus
+	end
 	for _, u in ipairs(vis) do
 		local r = { id = u.id, name = u.name, type = u.type, side = u.side, enemy = wesnoth.sides.is_enemy(side, u.side),
 			x = u.x, y = u.y, hp = u.hitpoints, max_hp = u.max_hitpoints, xp = u.experience, max_xp = u.max_experience,
 			leader = u.canrecruit, status = statuses(u),
 			light = wesnoth.schedule.get_illumination({ u.x, u.y }).lawful_bonus }
+		-- the same terrain and lights, one turn later
+		local now, soon = bonus({ u.x, u.y }, 0), bonus({ u.x, u.y }, 1)
+		r.light_next = r.light + (soon or now) - now
 		if u.side == side then
 			r.moves, r.attacks = u.moves, u.attacks_left
 			r.reach = {}
@@ -194,6 +224,7 @@ function M.state(side, map)
 	for _, u in ipairs(wesnoth.units.find_on_recall { side = side }) do
 		recall[#recall + 1] = { id = u.id, name = u.name, type = u.type, level = u.level, hp = u.hitpoints,
 			max_hp = u.max_hitpoints, xp = u.experience, max_xp = u.max_experience,
+			effects = effects(u.__cfg), loyal = is_loyal(u),
 			cost = u.recall_cost >= 0 and u.recall_cost or s.recall_cost }
 	end
 	-- The owner of a village is only shown where the side can see it now, or for its own villages.
@@ -218,10 +249,13 @@ function M.state(side, map)
 	-- Parts of a map can have their own time of day (caves), so take it where our first unit stands.
 	-- Do not pass wesnoth.current.schedule instead of a hex: that crashes Wesnoth 1.18.8.
 	local at = own[1]
-	local tod = wesnoth.schedule.get_time_of_day(at and { at.x, at.y } or { 1, 1 })
+	local here = at and { at.x, at.y } or { 1, 1 }
+	local tod = wesnoth.schedule.get_time_of_day(here)
+	local coming = {}
+	for ahead = 1, 5 do coming[ahead] = bonus(here, ahead) end
 	return { t = "obs", side = side, turn = wesnoth.current.turn, max_turns = wesnoth.scenario.turns,
 		gold = s.gold, income = s.net_income, recruits = M.recruits(side), objectives = s.objectives,
-		tod = tod.id, lawful_bonus = tod.lawful_bonus, units = units, attacks = attacks, odds = chances, recall = recall,
+		tod = tod.id, lawful_bonus = tod.lawful_bonus, coming_bonus = coming, units = units, attacks = attacks, odds = chances, recall = recall,
 		recruit_hexes = recruit_hexes(side, own, occupied, map.types, map.terrain),
 		villages = villages, fog = fog }
 end

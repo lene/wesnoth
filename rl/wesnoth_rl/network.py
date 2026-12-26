@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .encode import FEATURE, FEATURES, GLOBALS, KINDS, PLANE, PLANES
+from .encode import FEATURES, GLOBALS, KINDS, PLANE, PLANES
 
 
 # The hex itself and its six neighbours on the sheared maps made by encode(). Two corners of the 3x3 square are missing.
@@ -158,18 +158,31 @@ def save(path, network, **extra):
     os.replace(path + ".new", path)
 
 
+def _add_inputs(data):
+    """For networks saved before some inputs existed: they play as before if they give the new ones no weight."""
+    def widen(name, first, old, new):
+        # Inputs `first` and later of this layer are called `old` in the file and `new` in this version.
+        weight = data["weights"][name]
+        wide = weight.new_zeros(weight.shape[0], first + len(new), *weight.shape[2:])
+        wide[:, :first] = weight[:, :first]
+        wide[:, [first + new.index(n) for n in old]] = weight[:, first:]
+        data["weights"][name] = wide
+
+    channels = data["config"]["channels"]
+    for key, now, layers in (("planes", PLANES, [("stem.weight", 0)]),
+                             ("globals", GLOBALS, [("general.weight", 0), ("value.0.weight", 2 * channels)]),
+                             ("features", FEATURES, [("score.0.weight", 5 * channels)])):
+        if set(data.get(key, [])) < set(now):
+            for name, first in layers:
+                widen(name, first, data[key], now)
+            data[key] = now
+            data.pop("optimizer", None)  # it belongs to the old size
+
+
 def load(path, device="cpu"):
     """Returns (network, everything that was saved)."""
     data = torch.load(path, map_location=device, weights_only=True)
-    if data.get("features") != FEATURES and set(data.get("features", [])) < set(FEATURES):
-        # Saved before some features existed: it plays as before if it gives the new ones no weight.
-        old = data["weights"]["score.0.weight"]
-        rest = old.shape[1] - len(data["features"])
-        new = old.new_zeros(old.shape[0], rest + len(FEATURES))
-        new[:, :rest] = old[:, :rest]
-        new[:, [rest + FEATURE[f] for f in data["features"]]] = old[:, rest:]
-        data["weights"]["score.0.weight"], data["features"] = new, FEATURES
-        data.pop("optimizer", None)  # it belongs to the old size
+    _add_inputs(data)
     if [data.get(k) for k in ("planes", "globals", "features", "kinds")] != [PLANES, GLOBALS, FEATURES, KINDS]:
         raise ValueError(f"{path} was trained with other inputs than this version of the code uses")
     network = Network(**data["config"]).to(device)

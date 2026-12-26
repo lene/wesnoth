@@ -13,7 +13,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import DISCOUNT, credit, learn, next_level, pack, recent_wins, share_games, start_worker, starts  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import FEATURE, FEATURES, PLANE, Progress, cell, distance, encode, neighbours  # noqa: E402
+from wesnoth_rl.encode import FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, cell, distance, encode, neighbours  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
@@ -83,23 +83,31 @@ class NetworkTest(unittest.TestCase):
         torch.testing.assert_close(together, torch.cat([a[0] for a in alone]), atol=1e-4, rtol=1e-4)
         torch.testing.assert_close(values, torch.cat([a[1] for a in alone]), atol=1e-4, rtol=1e-4)
 
-    def test_network_from_before_a_feature_existed_plays_the_same(self):
-        new = FEATURE["attack_suggested"]
+    def test_network_from_before_some_inputs_existed_plays_the_same(self):
         network, record = positions("RL_Test/rl_tiny", 12)
         batch = collate([r[1] for r in record])
         torch.nn.init.normal_(network.score[-1].weight)
+        torch.nn.init.normal_(network.value[-1].weight)
+        # an input in the middle of each list, which has values in these positions, and the first weight of its layer
+        cases = [("planes", "hp", PLANES, "stem.weight", 0), ("globals", "gold", GLOBALS, "general.weight", 0),
+                 ("globals", "gold", GLOBALS, "value.0.weight", 32), ("features", "unit_cost", FEATURES, "score.0.weight", 80)]
+        weights = network.state_dict()
         with torch.no_grad():
-            network.score[0].weight[:, new - len(FEATURES)] = 0
+            before = network(batch)[0]
+            for _, name, names, layer, first in cases:
+                weights[layer][:, first + names.index(name)] = 0
         with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
             path = f"{tmp}/old.pt"
             save(path, network)
             data = torch.load(path, weights_only=True)
-            keep = [i for i in range(network.score[0].in_features) if i != network.score[0].in_features - len(FEATURES) + new]
-            data["weights"]["score.0.weight"] = data["weights"]["score.0.weight"][:, keep]
-            data["features"] = [f for f in FEATURES if f != "attack_suggested"]
+            for key, name, names, layer, first in cases:
+                keep = [i for i in range(data["weights"][layer].shape[1]) if i != first + names.index(name)]
+                data["weights"][layer] = data["weights"][layer][:, keep]
+                data[key] = [n for n in names if n != name]
             torch.save(data, path)
-            old = load(path)[0]
-            self.assertTrue(torch.equal(network(batch)[0], old(batch)[0]))
+            old, new = load(path)[0](batch), network(batch)
+            self.assertFalse(torch.equal(before, new[0]))
+            self.assertTrue(torch.equal(old[0], new[0]) and torch.equal(old[1], new[1]))
 
     def test_probabilities_start_equal_per_unit_and_kind(self):
         _, record = positions("RL_Test/rl_tiny", 1)
@@ -128,6 +136,30 @@ class LearnTest(unittest.TestCase):
             self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
+
+
+class SightTest(unittest.TestCase):
+    def test_abilities_and_time_of_day(self):
+        with Game("Eastern_Invasion", "01_Eastern_Invasion", audit=True) as game:
+            request = game.next_request()
+            position, actions = encode(request, game)
+            units = {u["id"]: u for u in request["units"]}
+
+            def seen(name, unit):
+                return position.planes[(PLANE[name], *cell(units[unit]["x"], units[unit]["y"]))]
+
+            self.assertEqual([seen(n, "Dacyn") for n in ("can_heals", "can_cures", "can_leadership", "hits_sure", "loyal")],
+                             [1, 1, 0, 1, 1])
+            self.assertEqual([seen(n, "Gweddry") for n in ("can_heals", "can_leadership", "hits_sure")], [0, 1, 0])
+            # The scenario begins at dusk.
+            self.assertEqual([seen(n, "Gweddry") for n in ("light", "light_next")], [0, -1])
+            np.testing.assert_array_equal(position.globals[-5:], [-1, -1, 0, 1, 1])
+            # Only friends next to the healer see him as one.
+            healed = {actions[i][-2:] for i in np.flatnonzero(position.features[:, FEATURE["move_healer"]])}
+            dacyn = units["Dacyn"]
+            self.assertTrue(healed)
+            self.assertLessEqual(healed, set(neighbours(dacyn["x"], dacyn["y"])))
+            self.assertEqual(request["leaked"], 0)
 
 
 class ErrandTest(unittest.TestCase):

@@ -88,12 +88,14 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 `wesnoth_rl/game.py` is the other end; `bridge.lua` lists the messages.
 
 - **Observation:** terrain, items and labels on the map, visible units, reachable hexes, possible attacks with the odds that the attack window shows, gold, recruits,
-  recall list, villages, time of day and fog. Unit stats come separately and only when they change.
+  recall list, villages, time of day now and in the next five turns, and fog. Units come with their abilities, weapon
+  specials and loyalty. Unit stats come separately and only when they change.
 - **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
   Objectives not listed there arrive with type "unknown".
 - **Choices:** story choices, other dialogs and level-ups arrive as a list of options.
 - **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,
-  never by name. `wesnoth_rl/network.py` scores every legal action.
+  never by name. A network saved before some inputs existed still loads, and plays as before until it has learned to
+  use them. `wesnoth_rl/network.py` scores every legal action.
 - **Learning:** `train.py` uses PPO. The reward is winning or losing, plus changes in progress towards the goal.
 - **Recordings:** each action of the built-in AI is preceded by what the side could see at that moment.
 
