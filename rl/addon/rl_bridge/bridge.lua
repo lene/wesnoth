@@ -188,18 +188,24 @@ local function on(event, action)
 	wesnoth.game_events.add { name = event, id = "rl_" .. event:gsub(" ", "_"), first_time_only = false, action = guarded(action) }
 end
 
--- For watching replays one after the other: says when one is over. The story appears as chat lines, which need no click.
+-- For watching replays one after the other: says when one is over. The story appears as chat lines, which need no click
+-- and vanish after two moves.
 function M.watch()
 	for _, result in ipairs { "victory", "defeat" } do
 		on(result, function() send { t = "end", result = result, turn = wesnoth.current.turn } end)
 	end
 	if settings.story then return end
-	local narration = gui.show_narration
+	local narration, moves = gui.show_narration, 0
 	gui.show_narration = function(msg, options, input)
 		if input or options and #options > 0 then return narration(msg, options, input) end
+		moves = 0
 		wesnoth.interface.add_chat_message(tostring(msg.title or ""), tostring(msg.message or ""))
 		return 0, ""
 	end
+	on("moveto", function()
+		moves = moves + 1
+		if moves == 2 then wesnoth.interface.clear_chat_messages() end
+	end)
 end
 
 -- Runs when a game starts and when it is loaded.
