@@ -109,6 +109,8 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
   moment. The network knows an option by its words, whether those came up in the story before (that is how a player knows a
   password), and for level-ups by the stats of the new unit.
 - **Exploring:** for objectives like "Rescue Baran", where the place is unknown, the goal is the edge of the known map.
+- **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there
+  next turn, and how much damage they would do on average.
 - **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,
   never by name. A network saved before some inputs existed still loads, and plays as before until it has learned to
   use them. `wesnoth_rl/network.py` scores every legal action.

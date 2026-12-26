@@ -154,6 +154,28 @@ class SurroundingsTest(unittest.TestCase):
         self.assertEqual(alone((3, 1), 1)[2], 1)
         self.assertEqual(side_by_side((3, 1), 1)[2], 0)
 
+    def test_a_dead_enemy_is_no_danger(self):
+        look = self.look((1, 3), (9, 1))
+        self.assertEqual(look((3, 3), 1, "Orc")[2:], (0, 0))
+
+    def test_the_network_sees_the_danger_of_attacking(self):
+        with Game("RL_Test", "rl_tiny") as game:
+            request = game.next_request()
+            hero, foe = (next(u for u in request["units"] if u["id"] == i) for i in ("Hero", "Foe"))
+            foe["x"], foe["y"] = neighbours(hero["x"], hero["y"])[0]
+            attacks = len(game.unit_stats["Hero"]["attacks"])
+            danger = []
+            for kill in (0, 0.5, 1):
+                state = {**request, "attacks": [[hero["x"], hero["y"], foe["x"], foe["y"]]], "odds": [[1] + [[kill, 0, 5, 5]] * attacks]}
+                position, actions = encode(state, game)
+                row = next(i for i, a in enumerate(actions) if a[0] == "attack")
+                danger.append(position.features[row, FEATURE["attack_threat_damage"]])
+                self.assertEqual(danger[-1], position.features[row, FEATURE["attack_threat_protected"]])  # Hero must live
+            self.assertGreater(danger[0], 0)
+            self.assertAlmostEqual(danger[1], danger[0] / 2, places=5)
+            self.assertEqual(danger[2], 0)
+
+
 
 class ChoiceTest(unittest.TestCase):
     def test_options_are_described(self):

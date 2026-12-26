@@ -51,7 +51,7 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
             + [f"option_word_{i}" for i in range(WORD_FEATURES)]
             + ["move_errand_closer", "move_errand_arrives"]
             + ["move_friends_touching", "move_friends_near", "move_threats", "move_threat_damage",
-               "move_threat_protected"]
+               "move_threat_protected", "attack_threat_damage", "attack_threat_protected"]
             + ["move_errand_done"]
             + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
             + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"])
@@ -188,31 +188,42 @@ class Surroundings:
             for h in _enemy_moves(enemy, game):
                 self.at.setdefault(h, []).append(enemy)
         self.friends = {(u["x"], u["y"]) for u in request["units"] if not u["enemy"]}
+        self.friends_near = {}  # hex: friends within two hexes, not counting one on it
+        for friend in self.friends:
+            touching = neighbours(*friend)
+            for h in set(touching).union(*(neighbours(*h) for h in touching)) - {friend}:
+                self.friends_near[h] = self.friends_near.get(h, 0) + 1
+        self.known = {}
+
+    def _look(self, hex_, own):
+        """For a unit that stands on `own` now: friends touching the hex, and the enemies that could attack there."""
+        touching = neighbours(*hex_)
+        key = (hex_, own if own in touching else None)  # its own place becomes free when it moves
+        if key not in self.known:
+            places = [h for h in touching if h == own or h not in self.friends]
+            self.known[key] = len(touching) - len(places), {e["id"]: e for h in places for e in self.at.get(h, ())}
+        return self.known[key]
 
     def for_unit(self, unit):
         """Returns a function: hex, chance to be hit there -> friends touching it, friends within two hexes, enemies
-        that could attack there, and the average damage they would do. Friends block hexes to attack from."""
-        s, stats = self.game.unit_stats[unit["id"]], self.game.unit_stats
-        others, power = self.friends - {(unit["x"], unit["y"])}, {}
+        that could attack there, and the average damage they would do. Friends block hexes to attack from. A third
+        argument names an enemy to leave out."""
+        s, stats, own = self.game.unit_stats[unit["id"]], self.game.unit_stats, (unit["x"], unit["y"])
+        power = {}
 
-        def most(enemy):  # damage of its best weapon if every blow hits
-            if enemy["id"] not in power:
-                es = stats[enemy["id"]]
+        def most(name, enemy):  # damage of its best weapon if every blow hits
+            if name not in power:
+                es = stats[name]
                 bonus = 1 + time_bonus(es["alignment"], enemy["light"]) / 100
-                power[enemy["id"]] = max((a["damage"] * bonus * (1 - s["resist"].get(a["type"], 0) / 100) * a["strikes"]
-                                          for a in es["attacks"]), default=0)
-            return power[enemy["id"]]
+                power[name] = max((a["damage"] * bonus * (1 - s["resist"].get(a["type"], 0) / 100) * a["strikes"]
+                                   for a in es["attacks"]), default=0)
+            return power[name]
 
-        def look(hex_, hit):
-            touching = neighbours(*hex_)
-            places = [h for h in touching if h not in others]
-            near = set(touching)
-            for h in touching:
-                near.update(neighbours(*h))
-            near.discard(hex_)
-            threats = {e["id"]: e for h in places for e in self.at.get(h, ())}
-            damage = sum(sorted(map(most, threats.values()), reverse=True)[:len(places)]) * hit
-            return len(touching) - len(places), len(near & others), len(threats), damage
+        def look(hex_, hit, without=None):
+            touching, threats = self._look(hex_, own)
+            near = self.friends_near.get(hex_, 0) - (hex_ != own and distance(*hex_, *own) <= 2)
+            blows = sorted((most(name, e) for name, e in threats.items() if name != without), reverse=True)
+            return touching, near, len(blows), sum(blows[:6 - touching]) * hit
         return look
 
 
@@ -401,7 +412,7 @@ def encode(request, game, banned=()):
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
         far = away[cell(*here)] if wins else 0
-        look = around.for_unit(u)
+        look = around.for_unit(u) if u["moves"] > 0 or u["reach"] else None
         if u["moves"] > 0:
             # Staying put is one of the places a unit can choose. It keeps the unit from being offered moves again.
             on_keep = bool(u["leader"] and types.get(here_code, {}).get("keep"))
@@ -441,6 +452,8 @@ def encode(request, game, banned=()):
         u, enemy = at[x1, y1], at[x2, y2]
         s, es = stats[u["id"]], stats[enemy["id"]]
         code, enemy_code = board["terrain"][y1 - 1][x1 - 1], board["terrain"][y2 - 1][x2 - 1]
+        look, hit = around.for_unit(u), 1 - s["defense"].get(code, 0) / 100
+        threat, threat_after_kill = (look((x1, y1), hit, without)[3] for without in (None, enemy["id"]))
         for number, attack in enumerate(s["attacks"], 1):
             answers = [a for a in es["attacks"] if a["range"] == attack["range"]]
             dealt = expected_damage(attack, s, u["light"], es, enemy_code)
@@ -459,6 +472,10 @@ def encode(request, game, banned=()):
             feature("attack_death_chance", death)
             feature("attack_dealt", damage / 20)
             feature("attack_taken", taken / 20)
+            # After attacking, a unit usually has to stay where it is.
+            danger = min((kill * threat_after_kill + (1 - kill) * threat) / max(u["hp"] - taken, 1), 2)
+            feature("attack_threat_damage", danger)
+            feature("attack_threat_protected", danger * (u["id"] in protect))
             for effect in effects_of(attack).intersection(LASTING):
                 feature("attack_" + effect, 1)
 
