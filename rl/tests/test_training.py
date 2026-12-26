@@ -18,7 +18,7 @@ from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progre
                                distances, encode, errands)  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
-from wesnoth_rl.learned_policy import LearnedPolicy, waiting  # noqa: E402
+from wesnoth_rl.learned_policy import LearnedPolicy, waiting, wasteful  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
@@ -291,6 +291,15 @@ class LeaderTest(unittest.TestCase):
         self.assertEqual(waiting({**request, "units": [{**leader, "x": 2}]}, game), set())  # not on a keep
         self.assertEqual(waiting({**request, "units": [{**leader, "moves": 0}]}, game), set())
 
+    def test_wasteful_purchases(self):
+        game = Namespace(recruit_stats={"Spearman": {"cost": 14}, "Footpad": {"cost": 14}})
+        unit = {"side": 1, "leader": False, "type": "Footpad"}
+        request = {"units": [unit] * 2, "side": 1, "gold": 20, "recruits": ["Spearman", "Footpad"], "recruit_hexes": [[1, 1]],
+                   "recall": [{"id": "a", "type": "Footpad", "cost": 20}, {"id": "b", "type": "Outlaw", "cost": 20}]}
+        self.assertEqual(wasteful(request, game), {("recall", "a", 1, 1)})
+        self.assertEqual(wasteful({**request, "units": [unit] * 3}, game), {("recall", "a", 1, 1), ("recruit", "Footpad", 1, 1)})
+        self.assertEqual(wasteful({**request, "units": [unit] * 3, "recruits": ["Footpad"]}, game), {("recall", "a", 1, 1)})
+
 
 class LearnTest(unittest.TestCase):
     def test_several_processes_learn_the_same_as_one(self):
@@ -318,13 +327,13 @@ class StartsTest(unittest.TestCase):
             save(network, Network(16, 2))
             following = ["RL_Test/rl_second"]
             for seed in range(20):  # the network knows nothing, but the enemy is weak
-                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp))
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp, False, False))
                 if row["result"] == "victory":
                     break
             self.assertEqual(row["result"], "victory")
             self.assertEqual(len(steps), row["decisions"])
             (start,) = find_starts(tmp, following)[following[0]]
-            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp))
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False))
             self.assertIn(row["result"], ("victory", "defeat"))
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)

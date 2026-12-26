@@ -51,12 +51,12 @@ def unpack(data):
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
-    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out)
-    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out}
+    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
+    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     try:
         with Game(*scenario.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
             while (request := game.next_request()) is not None:
@@ -198,10 +198,11 @@ def next_level(level, rows):
 
 def summarize(rows):
     out = {}
-    for scenario, easier, out_there in sorted({(r["scenario"], r["ease"] > 0, r["leader_out"]) for r in rows}):
-        done = [r for r in rows if (r["scenario"], r["ease"] > 0, r["leader_out"]) == (scenario, easier, out_there)
-                and r["result"] != "failed"]
-        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "")
+    def kind(r):
+        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"]
+    for scenario, easier, out_there, buy_well in sorted({kind(r) for r in rows}):
+        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well) and r["result"] != "failed"]
+        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "")
         n = max(len(done), 1)
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
@@ -261,6 +262,9 @@ def main():
     parser.add_argument("--leader-out", type=float, default=0, metavar="SHARE",
                         help="in this share of the games, a leader without the money to recruit has to leave the keep, so "
                              "that the bot learns what else a leader is good for")
+    parser.add_argument("--buy-well", type=float, default=0, metavar="SHARE",
+                        help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
+                             "recruits only one type, so that it learns what other purchases are good for")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")
@@ -281,7 +285,7 @@ def main():
     if args.evaluate:
         path = str(args.generation or latest)
         jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if s in EASIER else 0,
-                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0) for n in range(args.evaluate) for s in args.scenarios]
+                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -324,7 +328,7 @@ def main():
         share = math.ceil(args.games / len(args.scenarios))
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if carries_over(s, ease) else None, args.starts,
-                 random.random() < args.leader_out)
+                 random.random() < args.leader_out, random.random() < args.buy_well)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)

@@ -1,5 +1,6 @@
 """Plays with a trained network."""
 import random
+from collections import Counter
 
 import torch
 
@@ -19,19 +20,35 @@ def waiting(request, game):
     return idle | {("end",)} if idle else idle
 
 
+def wasteful(request, game):
+    """The purchases that cost more than they need to, or give an army of one kind: recalling a unit when a new one of
+    its type is cheaper, and recruiting a type that already makes up half of the army, once there are three of them."""
+    cost = {name: game.recruit_stats[name]["cost"] for name in request["recruits"]}
+    army = Counter(u["type"] for u in request["units"] if u["side"] == request["side"] and not u["leader"])
+    common = {name for name in cost if army[name] >= 3 and 2 * army[name] >= army.total()} if len(cost) > 1 else set()
+    return ({("recall", r["id"], x, y) for r in request["recall"] if cost.get(r["type"], r["cost"]) < r["cost"]
+             for x, y in request["recruit_hexes"]}
+            | {("recruit", name, x, y) for name in common for x, y in request["recruit_hexes"]})
+
+
 class LearnedPolicy:
     """`best`: always take the action the network likes most, instead of drawing by probability.
     `record`: if given a list, every decision is appended as (request, position, index of the action, log-probability,
     value).
-    `leader_out`: a leader who cannot recruit has to leave the keep."""
+    `leader_out`: a leader who cannot recruit has to leave the keep.
+    `buy_well`: no wasteful purchases.
+    Both only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
+    pick with what the network would have done."""
 
-    def __init__(self, network, seed=None, best=False, max_actions_per_turn=100, record=None, leader_out=False):
+    def __init__(self, network, seed=None, best=False, max_actions_per_turn=100, record=None, leader_out=False,
+                 buy_well=False):
         self.network = load(network)[0] if isinstance(network, str) else network
         self.network.eval()
         self.rng = random.Random(seed)
         self.random = torch.Generator()
         self.random.manual_seed(self.rng.getrandbits(60))
-        self.best, self.max_actions, self.record, self.leader_out = best, max_actions_per_turn, record, leader_out
+        self.best, self.max_actions, self.record = best, max_actions_per_turn, record
+        self.leader_out, self.buy_well = leader_out, buy_well
         self.turn, self.actions, self.refused, self.last = None, 0, set(), None
 
     @torch.inference_mode()
@@ -46,16 +63,18 @@ class LearnedPolicy:
         if self.actions > self.max_actions:
             self.last = None
             return ("end",)
-        banned = self.refused | waiting(request, game) if self.leader_out else self.refused
-        self.last = self._pick(*encode(request, game, banned), request)
+        avoid = (waiting(request, game) if self.leader_out else set()) | (wasteful(request, game) if self.buy_well else set())
+        self.last = self._pick(*encode(request, game, self.refused), request, avoid)
         return self.last
 
-    def _pick(self, position, actions, request):
+    def _pick(self, position, actions, request, avoid=()):
         logp, value = self.network(collate([position]))
+        allowed = torch.tensor([a not in avoid for a in actions]) if avoid else torch.ones(len(actions), dtype=torch.bool)
+        liked = logp.masked_fill(~allowed, -torch.inf).log_softmax(0) if allowed.any() else logp
         if self.best:  # options it knows nothing about are all equally likely: do not always take the first
-            index = self.rng.choice(torch.nonzero(logp >= logp.max() - 1e-6).flatten().tolist())
+            index = self.rng.choice(torch.nonzero(liked >= liked.max() - 1e-6).flatten().tolist())
         else:
-            index = int(torch.multinomial(logp.exp(), 1, generator=self.random))
+            index = int(torch.multinomial(liked.exp(), 1, generator=self.random))
         if self.record is not None:
             self.record.append((request, position, index, float(logp[index]), float(value)))
         return actions[index]
