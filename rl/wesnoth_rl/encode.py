@@ -41,6 +41,8 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
              "unit_cost", "unit_gold_left", "unit_hp", "unit_moves", "unit_level", "unit_melee", "unit_ranged"]
             + ["unit_deals_" + d for d in DAMAGE_TYPES]
             + ["move_errand_closer", "move_errand_arrives", "move_errand_done"]
+            + ["move_friends_touching", "move_friends_near", "move_threats", "move_threat_damage",
+               "move_threat_protected", "attack_threat_damage", "attack_threat_protected"]
             + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
             + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"]
             + ["move_past_threats", "move_past_closer"])
@@ -71,6 +73,14 @@ def distance(x1, y1, x2, y2):
 def neighbours(x, y):
     up = y - 1 if x % 2 else y
     return [(x, y - 1), (x, y + 1), (x - 1, up), (x - 1, up + 1), (x + 1, up), (x + 1, up + 1)]
+
+
+def distances(hexes, rows, columns):
+    """For every cell, the hexes between it and the nearest of these hexes, as distance() would say."""
+    places = np.array([cell(*h) for h in hexes], np.int32)
+    down = places[:, 0, None, None] - np.arange(rows)[None, :, None]
+    right = places[:, 1, None, None] - np.arange(columns)[None, None, :]
+    return np.maximum(np.maximum(abs(down), abs(right)), abs(right - down)).min(0)
 
 
 def time_bonus(alignment, light):
@@ -144,6 +154,81 @@ def _way_to(hexes, costs, board):
     return best
 
 
+def _enemy_moves(enemy, game):
+    """The hexes a visible enemy could move to on its next turn if nobody stood in its way, as when a player asks the
+    game to show enemy moves. Kept until the enemy or the known map changes."""
+    known, moves = game.__dict__.setdefault("_enemy_moves", (game.map, {}))
+    if known is not game.map:
+        moves = {}
+        game._enemy_moves = (game.map, moves)
+    s, here = game.unit_stats[enemy["id"]], (enemy["x"], enemy["y"])
+    key = (enemy["id"], s["type"], s["max_moves"], here)
+    if key not in moves:
+        board, costs = game.map, s["move_cost"]
+        best, todo = {here: 0}, [(0, here)]
+        while todo:
+            far, hex_ = heapq.heappop(todo)
+            if far > best[hex_]:
+                continue
+            for x, y in neighbours(*hex_):
+                if 1 <= x <= board["w"] and 1 <= y <= board["h"]:
+                    code = board["terrain"][y - 1][x - 1]
+                    total = far + (2 if code == "" else costs.get(code, 99))  # unknown terrain counts as difficult
+                    if total <= s["max_moves"] and total < best.get((x, y), 99):
+                        best[x, y] = total
+                        heapq.heappush(todo, (total, (x, y)))
+        moves[key] = frozenset(best)
+    return moves[key]
+
+
+class Surroundings:
+    """Who is near a hex: friends, and the visible enemies that could attack there on their next turn."""
+
+    def __init__(self, request, game):
+        self.game, self.at = game, {}
+        for enemy in (u for u in request["units"] if u["enemy"]):
+            for h in _enemy_moves(enemy, game):
+                self.at.setdefault(h, []).append(enemy)
+        self.friends = {(u["x"], u["y"]) for u in request["units"] if not u["enemy"]}
+        self.friends_near = {}  # hex: friends within two hexes, not counting one on it
+        for friend in self.friends:
+            touching = neighbours(*friend)
+            for h in set(touching).union(*(neighbours(*h) for h in touching)) - {friend}:
+                self.friends_near[h] = self.friends_near.get(h, 0) + 1
+        self.known = {}
+
+    def _look(self, hex_, own):
+        """For a unit that stands on `own` now: friends touching the hex, and the enemies that could attack there."""
+        touching = neighbours(*hex_)
+        key = (hex_, own if own in touching else None)  # its own place becomes free when it moves
+        if key not in self.known:
+            places = [h for h in touching if h == own or h not in self.friends]
+            self.known[key] = len(touching) - len(places), {e["id"]: e for h in places for e in self.at.get(h, ())}
+        return self.known[key]
+
+    def for_unit(self, unit):
+        """Returns a function: hex, chance to be hit there -> friends touching it, friends within two hexes, enemies
+        that could attack there, and the average damage they would do. Friends block hexes to attack from. A third
+        argument names an enemy to leave out."""
+        s, stats, own = self.game.unit_stats[unit["id"]], self.game.unit_stats, (unit["x"], unit["y"])
+        power = {}
+
+        def most(name, enemy):  # damage of its best weapon if every blow hits
+            if name not in power:
+                es = stats[name]
+                bonus = 1 + time_bonus(es["alignment"], enemy["light"]) / 100
+                power[name] = max((a["damage"] * bonus * (1 - s["resist"].get(a["type"], 0) / 100) * a["strikes"]
+                                   for a in es["attacks"]), default=0)
+            return power[name]
+
+        def look(hex_, hit, without=None):
+            touching, threats = self._look(hex_, own)
+            near = self.friends_near.get(hex_, 0) - (hex_ != own and distance(*hex_, *own) <= 2)
+            blows = sorted((most(name, e) for name, e in threats.items() if name != without), reverse=True)
+            return touching, near, len(blows), sum(blows[:6 - touching]) * hit
+        return look
+
+
 def goal_hexes(request, wins):
     """Hexes to reach, and the hexes of visible units to defeat, for goals we must fulfil (wins) or prevent."""
     units = {u["id"]: u for u in request["units"]}
@@ -194,6 +279,7 @@ def encode(request, game, banned=()):
         column[PLANE["own_move_cost"]], column[PLANE["own_defense"]] = own_terrain[code]
         column[PLANE["enemy_move_cost"]], column[PLANE["enemy_defense"]] = enemy_terrain[code]
         by_code[code] = column
+    away = distances(wins, *planes.shape[1:]) if wins else None  # from the nearest goal
     hidden = np.zeros(len(PLANES), np.float32)
     hidden[[PLANE["on_board"], PLANE["unknown"]]] = 1
     fog = request.get("fog")
@@ -204,7 +290,7 @@ def encode(request, game, banned=()):
             if fog and fog[y - 1][x - 1] == "1":
                 put("fogged", x, y)
             if wins:
-                put("goal_distance", x, y, min(distance(x, y, *h) for h in wins) / 20)
+                put("goal_distance", x, y, away[row, column] / 20)
     for x, y, owner in request["villages"]:
         put("village_own" if owner == side else "village_not_own", x, y)
     for x, y in request["recruit_hexes"]:
@@ -296,6 +382,17 @@ def encode(request, game, banned=()):
     add("end", ("end",), (1, 1), (1, 1))
     enemy_hexes = {(u["x"], u["y"]) for u in enemies}
     ways = errands(request, game)
+    around = Surroundings(request, game)
+
+    def surroundings(look, unit, hex_, defense):
+        touching, near, threats, damage = look(hex_, 1 - defense / 100)
+        danger = min(damage / max(unit["hp"], 1), 2)
+        feature("move_friends_touching", touching / 3)
+        feature("move_friends_near", near / 4)
+        feature("move_threats", threats / 4)
+        feature("move_threat_damage", danger)
+        feature("move_threat_protected", danger * (unit["id"] in protect))
+
     helpers = [(u, stats[u["id"]], stats[u["id"]].get("effects") or {}) for u in units if not u["enemy"]]
     helpers = [(u, s, able) for u, s, able in helpers if "heals" in able or "cures" in able or "leadership" in able]
 
@@ -317,7 +414,8 @@ def encode(request, game, banned=()):
     for u in own:
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
-        far = min((distance(*here, *h) for h in wins), default=0)
+        far = away[cell(*here)] if wins else 0
+        look = around.for_unit(u) if u["moves"] > 0 or u["reach"] else None
         if u["moves"] > 0:
             # Staying put is one of the places a unit can choose. It keeps the unit from being offered moves again.
             on_keep = bool(u["leader"] and types.get(here_code, {}).get("keep"))
@@ -325,6 +423,7 @@ def encode(request, game, banned=()):
             feature("move_defense", s["defense"].get(here_code, 0) / 100)
             feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(*here)) / 3)
             feature("move_healing", (types.get(here_code, {}).get("healing") or 0) / 8)
+            surroundings(look, u, here, s["defense"].get(here_code, 0))
             company(u, *here, types.get(here_code, {}))
             feature("move_from_keep", on_keep)
             feature("move_to_keep", on_keep)
@@ -339,8 +438,9 @@ def encode(request, game, banned=()):
             feature("move_village", planes[(PLANE["village_not_own"], *cell(x, y))])
             feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(x, y)) / 3)
             if wins:
-                feature("move_closer", (far - min(distance(x, y, *h) for h in wins)) / 8)
+                feature("move_closer", (far - away[cell(x, y)]) / 8)
             feature("move_healing", (info.get("healing") or 0) / 8)
+            surroundings(look, u, (x, y), s["defense"].get(code, 0))
             company(u, x, y, info)
             if u["id"] in ways:
                 way = ways[u["id"]]
@@ -355,6 +455,8 @@ def encode(request, game, banned=()):
         u, enemy = at[x1, y1], at[x2, y2]
         s, es = stats[u["id"]], stats[enemy["id"]]
         code, enemy_code = board["terrain"][y1 - 1][x1 - 1], board["terrain"][y2 - 1][x2 - 1]
+        look, hit = around.for_unit(u), 1 - s["defense"].get(code, 0) / 100
+        threat, threat_after_kill = (look((x1, y1), hit, without)[3] for without in (None, enemy["id"]))
         for number, attack in enumerate(s["attacks"], 1):
             answers = [a for a in es["attacks"] if a["range"] == attack["range"]]
             dealt = expected_damage(attack, s, u["light"], es, enemy_code)
@@ -373,6 +475,10 @@ def encode(request, game, banned=()):
             feature("attack_death_chance", death)
             feature("attack_dealt", damage / 20)
             feature("attack_taken", taken / 20)
+            # After attacking, a unit usually has to stay where it is.
+            danger = min((kill * threat_after_kill + (1 - kill) * threat) / max(u["hp"] - taken, 1), 2)
+            feature("attack_threat_damage", danger)
+            feature("attack_threat_protected", danger * (u["id"] in protect))
             for effect in effects_of(attack).intersection(LASTING):
                 feature("attack_" + effect, 1)
 
