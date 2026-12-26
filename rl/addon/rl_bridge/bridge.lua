@@ -2,8 +2,10 @@
 -- read from a named pipe; opening the pipe blocks until the policy has answered.
 --   start, map, stats, recruit   context, sent before the first obs that needs it and again when it changes
 --   obs                          asks for an action, unless demo is set
---   choice                       asks for the number of an option (story choice, other dialog or level-up)
+--   choice                       asks for the number of an option (story choice, other dialog or level-up); `state` is
+--                                what the side sees at that moment, without the possible moves and attacks
 --   died                         the side has seen an enemy die
+--   heard                        a message of the story, without a choice
 --   res                          result of the last action
 --   demo                         an action of the built-in AI, taken in the obs just before it
 --   weapon                       the weapon used in the attack just before, if the demo left it open
@@ -56,7 +58,16 @@ local function fingerprint(u, turn, map_no)
 	return table.concat(f, "/")
 end
 
-local function send_state(side, extra)
+local function send_type(id)
+	if sent.recruit[id] then return end
+	sent.recruit[id] = true
+	local r = observe.recruit_stats(id)
+	r.t, r.type = "recruit", id
+	send(r)
+end
+
+-- Sends the context that has changed and returns the state itself.
+local function prepare_state(side, without_actions)
 	if sent.side ~= side then sent = { side = side, units = {}, recruit = {}, map_no = 0 } end
 	local s = wesnoth.sides[side]
 	local map_key = wesnoth.current.map.data .. (s.shroud and s.shroud_data or "")
@@ -82,15 +93,12 @@ local function send_state(side, extra)
 			sent.units[u.id] = { key = key, text = text }
 		end
 	end
-	for _, id in ipairs(observe.recruits(side)) do
-		if not sent.recruit[id] then
-			sent.recruit[id] = true
-			local r = observe.recruit_stats(id)
-			r.t, r.type = "recruit", id
-			send(r)
-		end
-	end
-	local obs = observe.state(side, sent.map)
+	for _, id in ipairs(observe.recruits(side)) do send_type(id) end
+	return observe.state(side, sent.map, without_actions)
+end
+
+local function send_state(side, extra)
+	local obs = prepare_state(side)
 	if settings.audit then obs.hidden, obs.leaked = observe.count_leaks(side, obs) end
 	for k, v in pairs(extra or {}) do obs[k] = v end
 	send(obs)
@@ -120,9 +128,17 @@ M.play_turn = guarded(function(ai)
 	end
 end)
 
+-- What the side sees when it has to choose. Choices can also come up during another side's turn.
+local function add_state(choice)
+	local side = wesnoth.current.side
+	if not is_player(side) then side = player_sides()[1] end
+	choice.state = prepare_state(side, true)
+end
+
 -- Answers a story choice or another dialog.
 local function decide(choice)
 	choice.t = "choice"
+	if settings.mode == "policy" then add_state(choice) end
 	-- The built-in AI cannot answer dialogs, so its choices are random.
 	local n = settings.mode == "record" and mathx.random(#choice.options) or ask(choice)[1]
 	if settings.gui then
@@ -135,8 +151,11 @@ end
 M.choose_advancement = guarded(function(x, y)
 	local u = wesnoth.units.get(x, y)
 	if #u.advances_to < 2 then return u.advances_to[1] or "" end
-	local a = ask { t = "choice", kind = "advancement", unit = u.id, options = u.advances_to }
-	return u.advances_to[a[1]]
+	local options = u.advances_to
+	local choice = { t = "choice", kind = "advancement", unit = u.id, options = options }
+	add_state(choice)
+	for _, id in ipairs(options) do send_type(id) end -- the level-up window shows what they can do
+	return options[ask(choice)[1]]
 end)
 
 -- The built-in AI also "stops" units that have no moves left. That is no decision.
@@ -177,7 +196,7 @@ M.preload = guarded(function()
 	for _, result in ipairs { "victory", "defeat" } do
 		on(result, function()
 			send { t = "end", result = result, turn = wesnoth.current.turn, lost = count.lost, killed = count.killed,
-				levelups = count.levelups, recruited = count.recruited }
+				next = wesnoth.scenario.next, levelups = count.levelups, recruited = count.recruited }
 		end)
 	end
 	on("die", function()
@@ -239,7 +258,9 @@ M.preload = guarded(function()
 	end
 	-- Without graphics nobody else can answer dialogs. In the normal UI, a person can when the built-in AI plays.
 	if settings.mode == "policy" or not settings.gui then
-		wesnoth.require(DIR .. "dialogs.lua").hook(decide, guarded, settings.gui)
+		wesnoth.require(DIR .. "dialogs.lua").hook(decide, guarded, settings.gui, function(title, message)
+			send { t = "heard", title = title, message = message }
+		end)
 	end
 end)
 

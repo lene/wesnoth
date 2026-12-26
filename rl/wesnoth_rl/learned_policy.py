@@ -24,7 +24,7 @@ class LearnedPolicy:
     @torch.inference_mode()
     def __call__(self, request, game):
         if request["t"] == "choice":
-            return self.rng.randint(1, len(request["options"]))  # not learned yet
+            return self._pick(*encode(request, game), request)[1]
         if request["turn"] != self.turn:
             self.turn, self.actions, self.refused, self.last = request["turn"], 0, set(), None
         if self.last and game.last_result and not game.last_result["ok"]:
@@ -33,10 +33,15 @@ class LearnedPolicy:
         if self.actions > self.max_actions:
             self.last = None
             return ("end",)
-        position, actions = encode(request, game, self.refused)
+        self.last = self._pick(*encode(request, game, self.refused), request)
+        return self.last
+
+    def _pick(self, position, actions, request):
         logp, value = self.network(collate([position]))
-        index = int(logp.argmax() if self.best else torch.multinomial(logp.exp(), 1, generator=self.random))
+        if self.best:  # options it knows nothing about are all equally likely: do not always take the first
+            index = self.rng.choice(torch.nonzero(logp >= logp.max() - 1e-6).flatten().tolist())
+        else:
+            index = int(torch.multinomial(logp.exp(), 1, generator=self.random))
         if self.record is not None:
             self.record.append((request, position, index, float(logp[index]), float(value)))
-        self.last = actions[index]
-        return self.last
+        return actions[index]

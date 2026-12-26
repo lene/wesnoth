@@ -4,12 +4,16 @@
         while (request := game.next_request()) is not None:
             game.reply(my_policy(request))
         print(game.result)
+
+After a victory, game.next_scenario() goes on with the campaign, with the gold and units that are left. The next
+scenario can also be kept with game.save_start(path) and played later, as often as you like, with Game(..., start=path).
 """
 import errno
 import gzip
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -43,6 +47,10 @@ def _lua(value):
     return str(int(value))
 
 
+def words(text):
+    return re.findall(r"\w+", text.lower())
+
+
 # For watching: a window of this size, and "Accelerated moves" switched on.
 # At this size Wesnoth draws everything at 2x. tile_size (default 72) zooms the map out, so hexes appear at about 1.4x.
 # It is rounded to one of the zoom_levels in data/game_config.cfg. Drawing at 1x with font_scale=150 cuts off text.
@@ -71,14 +79,14 @@ def make_user_dir(settings, gui=False):
     return user_dir
 
 
-def _shared_cache(campaign):
+def _shared_cache(campaign, difficulty):
     """Where games of one campaign get Wesnoth's parsed data files from, or None.
 
     Games never use this directory directly: two games writing to one cache can corrupt it."""
     if any(f"id={campaign}\n" in main.read_text() for main in ADDONS.glob("*/_main.cfg")):
         return None  # Wesnoth does not find the scenarios of an add-on campaign when started with a copied cache
     newest = max(p.stat().st_mtime_ns for p in ADDONS.rglob("*"))
-    key = hashlib.sha256(f"{ROOT}/{campaign}/{newest}".encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{ROOT}/{campaign}/{difficulty}/{newest}".encode()).hexdigest()[:16]
     return Path(os.environ.get("WESNOTH_CACHE", Path(tempfile.gettempdir()) / "wesnoth-rl-cache")) / key
 
 
@@ -102,6 +110,11 @@ def command(user_dir, exe=None):
             "--no-log-to-file", "--nosound", "--nobanner"]
 
 
+def _facts(start):
+    """The file next to a start that says which scenario it is and what has been said before."""
+    return Path(f"{start}.json")
+
+
 def watch_replay(path):
     """Opens a saved replay in the normal game and returns when the window is closed."""
     user_dir = make_user_dir({"mode": "off"}, gui=True)
@@ -118,28 +131,50 @@ class Game:
     """mode "policy": we choose the actions. mode "record": the built-in AI plays, we watch."""
 
     def __init__(self, campaign, scenario, mode="policy", *, exe=None, gui=False, delay_ms=0,
-                 audit=False, replay_to=None, timeout=60, on_message=None, ease=0):
-        """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER."""
+                 audit=False, replay_to=None, timeout=60, on_message=None, ease=0, start=None,
+                 difficulty=None):
+        """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER.
+        `start`: a file from save_start() of an earlier game that won the scenario before this one.
+        `difficulty`: from 1, the first one in the campaign menu. None is what Wesnoth calls "NORMAL", also in campaigns
+        without that difficulty: there it is whatever their files do when no other difficulty is set. In Two Brothers
+        that is the same as 2, "Challenging". With `start`, the difficulty is that of the earlier game."""
         self.key = f"{campaign}/{scenario}"
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
         self.map, self.unit_stats, self.recruit_stats = None, {}, {}
         self.memory = Memory()
         self.start = self.result = self.last_result = self.replay = None
+        self.heard = set()  # every word of the story so far, also from the scenarios before this one
         self._buffer, self._waiting = b"", False
 
+        if start:
+            facts = json.loads(_facts(start).read_text())
+            if facts["scenario"] != self.key:
+                raise ValueError(f"{start} is a start of {facts['scenario']}, not of {self.key}")
+            self.heard, difficulty = set(facts["heard"]), facts["difficulty"]
+        self.difficulty = difficulty
         settings = {"mode": mode, "gui": gui, "delay_ms": delay_ms, "audit": audit}
         if ease:
             settings.update(easier=EASIER[self.key], ease=ease)
         self.dir = make_user_dir(settings, gui)
         self._pipe = self.dir / "data" / "data" / "add-ons" / "rl_bridge" / "pipe.lua"
         os.mkfifo(self._pipe)
-        self._cache = _shared_cache(campaign)
+        self._cache = _shared_cache(campaign, difficulty)
         if self._cache and self._cache.exists():
             shutil.copytree(self._cache, self.dir / "cache")
-        cmd = command(self.dir, exe) + ["--campaign", campaign, "--campaign-scenario", scenario, "--campaign-skip-story"]
+        cmd = command(self.dir, exe)
+        if start:
+            saves = self.dir / "data" / "saves"
+            saves.mkdir()
+            shutil.copy(start, saves / "start.gz")
+            cmd += ["--load", "start.gz"]
+        else:
+            cmd += ["--campaign", campaign, "--campaign-scenario", scenario, "--campaign-skip-story"]
+            if difficulty:
+                cmd += ["--campaign-difficulty", str(difficulty)]
         if not gui:
-            cmd += ["--nogui", "-m"]  # without -m, --nogui stops before the campaign starts
+            # --nogui alone is refused. With -m the campaign starts first, but a saved game would never be loaded.
+            cmd += ["--nogui", *(["--plugin", str(ADDONS / "idle_plugin.lua")] if start else ["-m"])]
         # Goals are matched against the English text.
         env = dict(os.environ, LANG="C.UTF-8", LANGUAGE="en_US")
         self._stderr = open(self.dir / "stderr.log", "wb")
@@ -165,45 +200,53 @@ class Game:
         line, self._buffer = self._buffer.split(b"\n", 1)
         return line
 
-    def next_request(self):
-        """The next observation or choice that needs a reply, or None when the game is over."""
-        if self._waiting:
-            raise GameError("reply() first")
-        while self.result is None:
+    def _next_message(self):
+        """Reads one message, remembers what it says and returns it."""
+        while True:
             # A person watching may take their time with dialogs.
             line = self._read_line(24 * 3600 if self.gui else self.timeout)
             if line is None:
                 raise GameError(f"{self.key}: no answer for {self.timeout} s\n{self.log_tail()}")
-            if not line.startswith(b"RL "):
-                continue
-            message = json.loads(line[3:])
-            if self.on_message:
-                self.on_message(message)
-            kind = message["t"]
-            if kind == "error":
-                raise GameError(f"{self.key}: {message['message']}")
-            if kind == "start":
-                self.start = message
-                _publish_cache(self.dir, self._cache)
-            elif kind == "map":
-                self.map = message
-            elif kind == "stats":
-                self.unit_stats[message["id"]] = message
-            elif kind == "recruit":
-                self.recruit_stats[message["type"]] = message
-            elif kind == "died":
-                self.memory.died(message["id"])
-            elif kind == "res":
-                self.last_result = message
-            elif kind == "choice" or kind == "obs" and not message.get("demo"):
+            if line.startswith(b"RL "):
+                break
+        message = json.loads(line[3:])
+        if self.on_message:
+            self.on_message(message)
+        kind = message["t"]
+        if kind == "error":
+            raise GameError(f"{self.key}: {message['message']}")
+        if kind == "start":
+            self.start = message
+            _publish_cache(self.dir, self._cache)
+        elif kind == "map":
+            self.map = message
+        elif kind == "stats":
+            self.unit_stats[message["id"]] = message
+        elif kind == "recruit":
+            self.recruit_stats[message["type"]] = message
+        elif kind == "died":
+            self.memory.died(message["id"])
+        elif kind == "heard":
+            self.heard.update(words(message["message"]))
+        elif kind == "res":
+            self.last_result = message
+        elif kind == "end":
+            self.result = message
+            self._collect_replay()
+        return message
+
+    def next_request(self):
+        """The next observation or choice that needs a reply, or None when the scenario is over."""
+        if self._waiting:
+            raise GameError("reply() first")
+        while self.result is None:
+            message = self._next_message()
+            if message["t"] == "choice" or message["t"] == "obs" and not message.get("demo"):
                 self._waiting = True
-                if kind == "obs":
-                    message["goals"] = current_goals(self.key, message, self.map)
-                    message["out_of_sight"] = self.memory.recall(message)
+                seen = message if message["t"] == "obs" else message["state"]
+                seen["goals"] = current_goals(self.key, seen, self.map, self.unit_stats)
+                seen["out_of_sight"] = self.memory.recall(seen)
                 return message
-            elif kind == "end":
-                self.result = message
-                self._collect_replay()
         return None
 
     def reply(self, action):
@@ -226,6 +269,35 @@ class Game:
             time.sleep(0.0001)
         with open(fd, "wb") as pipe:
             pipe.write(text)
+
+    def next_scenario(self):
+        """After a victory: goes on with the next scenario of the campaign. False if there is none."""
+        if not self.result or self.result["result"] != "victory":
+            raise GameError("only a victory leads to the next scenario")
+        if self.result["next"] in ("", "null"):
+            return False
+        self.key = f"{self.key.split('/')[0]}/{self.result['next']}"
+        self.map, self.unit_stats, self.recruit_stats, self.memory = None, {}, {}, Memory()
+        self.start = self.result = self.last_result = self.replay = None
+        return True
+
+    def save_start(self, path):
+        """After next_scenario(): keeps the start of the new scenario, with the gold and the units that were carried over,
+        and what has been said so far. Works until the first reply()."""
+        while self.start is None:
+            if self._next_message()["t"] in ("choice", "obs", "end"):
+                raise GameError(f"{self.key}: asked for something before the start")
+        # Wesnoth writes this save just before the scenario starts.
+        saves = [p for p in self.dir.glob("data/saves/**/*.gz") if "replay" not in p.name.lower()]
+        newest = max(saves, key=lambda p: p.stat().st_mtime_ns)
+        with gzip.open(newest, "rt", errors="replace") as f:
+            if f'next_scenario="{self.key.split("/")[1]}"' not in f.read():
+                raise GameError(f"{self.key}: {newest.name} is not the start of this scenario")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _facts(path).write_text(json.dumps({"scenario": self.key, "difficulty": self.difficulty, "heard": sorted(self.heard)}))
+        shutil.copy(newest, f"{path}.new")
+        os.replace(f"{path}.new", path)
 
     def _collect_replay(self):
         """Wesnoth writes the replay shortly after the scenario ends."""

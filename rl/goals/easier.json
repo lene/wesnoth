@@ -1,4 +1,6 @@
 {
   "Eastern_Invasion/01_Eastern_Invasion": {"kind": "weaker", "hitpoints": 20},
-  "Secrets of the Ancients/01_Slipping_Away": {"kind": "closer_and_fewer", "enemies": 15, "unit": "Ardonna", "x": 39, "y": 2, "keep_away": 1}
+  "Secrets of the Ancients/01_Slipping_Away": {"kind": "closer_and_fewer", "enemies": 15, "unit": "Ardonna", "x": 39, "y": 2, "keep_away": 1},
+  "Two_Brothers/03_Guarded_Castle": {"kind": "longer", "extra_turns": 20},
+  "Two_Brothers/04_Return_to_the_Village": {"kind": "poorer", "side": 2, "less": 80}
 }

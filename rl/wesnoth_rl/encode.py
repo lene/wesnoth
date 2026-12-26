@@ -7,11 +7,18 @@ Maps are stored in sheared ("axial") coordinates: hex (x, y) goes to column x - 
 neighbours of every hex are at the same six offsets, which a normal convolution can use (see network.HexConv).
 """
 import heapq
+import re
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
 
+from .game import words
+from .hexes import distance, neighbours
+
 DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
+KINDS = ["end", "move", "attack", "recruit", "recall", "stop", "choose"]
+WORD_FEATURES = 16
 ABILITIES = ["heals", "cures", "regenerates", "leadership", "skirmisher", "hides", "resistance", "illuminates", "teleport"]
 # What weapon specials do, by the names in data/core. Campaigns can have others, which the network does not see.
 SPECIALS = {"poison": "poison", "slow": "slow", "drains": "drain", "magical": "sure", "marksman": "sure",
@@ -19,7 +26,6 @@ SPECIALS = {"poison": "poison", "slow": "slow", "drains": "drain", "magical": "s
             "petrifies": "petrify"}
 EFFECTS = list(dict.fromkeys(SPECIALS.values()))
 LASTING = ["poison", "slow", "petrify"]  # these matter after the fight, so the odds do not show them
-KINDS = ["end", "move", "attack", "recruit", "recall", "stop"]
 IMPASSABLE = 6  # movement costs are cut off here
 
 PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healing", "village_own", "village_not_own",
@@ -40,9 +46,14 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
              "attack_taken",
              "unit_cost", "unit_gold_left", "unit_hp", "unit_moves", "unit_level", "unit_melee", "unit_ranged"]
             + ["unit_deals_" + d for d in DAMAGE_TYPES]
-            + ["move_errand_closer", "move_errand_arrives", "move_errand_done"]
+            + ["option_number", "option_level_up", "option_heard", "option_hp", "option_moves", "option_level",
+               "option_melee", "option_ranged"]
+            + ["option_deals_" + d for d in DAMAGE_TYPES]
+            + [f"option_word_{i}" for i in range(WORD_FEATURES)]
+            + ["move_errand_closer", "move_errand_arrives"]
             + ["move_friends_touching", "move_friends_near", "move_threats", "move_threat_damage",
                "move_threat_protected", "attack_threat_damage", "attack_threat_protected"]
+            + ["move_errand_done"]
             + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
             + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"]
             + ["move_past_threats", "move_past_closer"])
@@ -64,15 +75,12 @@ def cell(x, y):
     return y - 1 + x // 2, x - 1
 
 
-def distance(x1, y1, x2, y2):
-    """Hexes between two locations, as in Wesnoth."""
-    dq, dr = x2 - x1, (y2 + x2 // 2) - (y1 + x1 // 2)
-    return max(abs(dq), abs(dr), abs(dq - dr))
-
-
-def neighbours(x, y):
-    up = y - 1 if x % 2 else y
-    return [(x, y - 1), (x, y + 1), (x - 1, up), (x - 1, up + 1), (x + 1, up), (x + 1, up + 1)]
+def distances(hexes, rows, columns):
+    """For every cell, the hexes between it and the nearest of these hexes, as distance() would say."""
+    places = np.array([cell(*h) for h in hexes], np.int32)
+    down = places[:, 0, None, None] - np.arange(rows)[None, :, None]
+    right = places[:, 1, None, None] - np.arange(columns)[None, None, :]
+    return np.maximum(np.maximum(abs(down), abs(right)), abs(right - down)).min(0)
 
 
 def distances(hexes, rows, columns):
@@ -234,7 +242,7 @@ def goal_hexes(request, wins):
     units = {u["id"]: u for u in request["units"]}
     out = []
     for goal in request["goals"]:
-        if goal["win"] == wins and goal["type"] in ("defeat", "reach", "block_enemies"):
+        if goal["win"] == wins and goal["type"] in ("defeat", "reach", "explore", "block_enemies"):
             out += [tuple(h) for h in goal.get("hexes", [])]
             out += [(units[i]["x"], units[i]["y"]) for i in goal.get("units", [])
                     if goal["type"] == "defeat" and i in units]
@@ -254,7 +262,10 @@ def _terrain_averages(units, stats, codes):
 
 def encode(request, game, banned=()):
     """Returns (Encoded, actions): actions[i] is the action to send for the i-th legal action.
-    `banned` holds actions the game has refused."""
+    `banned` holds actions the game has refused. For a choice, the legal actions are its options."""
+    choice = None
+    if request["t"] == "choice":
+        choice, request = request, request["state"]
     board, units, side = game.map, request["units"], request["side"]
     width, height = board["w"], board["h"]
     planes = np.zeros((len(PLANES), height + width // 2, width), np.float32)
@@ -306,9 +317,9 @@ def encode(request, game, banned=()):
     # Goals and units
     protect, defeat = set(), set()
     for goal in request["goals"]:
-        if goal["type"] in ("reach", "block_enemies"):
+        if goal["type"] in ("reach", "explore", "block_enemies"):
             for x, y in goal.get("hexes", []):
-                put("goal_reach" if goal["type"] == "reach" else "goal_block", x, y)
+                put("goal_block" if goal["type"] == "block_enemies" else "goal_reach", x, y)
         elif goal["type"] == "keep_alive":
             protect.update(goal["units"])
         elif goal["type"] == "defeat":
@@ -356,7 +367,7 @@ def encode(request, game, banned=()):
     coming = [b / 25 for b in request.get("coming_bonus") or ()]
     general = np.array([request["turn"] / 20, min(turns_left, 100) / 20, request["gold"] / 100, request["income"] / 20,
                         request["lawful_bonus"] / 25, len(own) / 10, len(enemies) / 10, len(request["recall"]) / 10,
-                        *("defeat" in goal_types, "reach" in goal_types, "survive" in goal_types,
+                        *("defeat" in goal_types, bool({"reach", "explore"} & goal_types), "survive" in goal_types,
                           "kill_count" in goal_types), *coming, *[0] * (5 - len(coming)),
                         len(past) / 10], np.float32)
 
@@ -379,6 +390,18 @@ def encode(request, game, banned=()):
     def feature(name, value):
         current[FEATURE[name]] = value
 
+    def finished():
+        sizes = {}
+        for group in groups:
+            sizes[group] = sizes.get(group, 0) + 1
+        return Encoded(planes, general, np.array([r[0] for r in rows], np.int64),
+                       np.array([r[1] for r in rows], np.int64), np.array([r[2] for r in rows], np.int64),
+                       np.array([r[3] for r in rows], np.float32),
+                       np.array([sizes[g] for g in groups], np.float32)), actions
+
+    if choice:
+        _add_options(choice, request, game, add, feature)
+        return finished()
     add("end", ("end",), (1, 1), (1, 1))
     enemy_hexes = {(u["x"], u["y"]) for u in enemies}
     ways = errands(request, game)
@@ -435,18 +458,18 @@ def encode(request, game, banned=()):
             add(("move", here), ("move", *here, x, y), here, (x, y))
             feature("move_distance", distance(*here, x, y) / 8)
             feature("move_defense", s["defense"].get(code, 0) / 100)
+            surroundings(look, u, (x, y), s["defense"].get(code, 0))
             feature("move_village", planes[(PLANE["village_not_own"], *cell(x, y))])
             feature("move_enemies_near", sum(h in enemy_hexes for h in neighbours(x, y)) / 3)
             if wins:
                 feature("move_closer", (far - away[cell(x, y)]) / 8)
             feature("move_healing", (info.get("healing") or 0) / 8)
-            surroundings(look, u, (x, y), s["defense"].get(code, 0))
             company(u, x, y, info)
             if u["id"] in ways:
                 way = ways[u["id"]]
                 gain = way.get(here, 999) - way.get((x, y), 999)
                 feature("move_errand_closer", max(-2, min(2, gain / max(s["max_moves"], 1))))
-                feature("move_errand_arrives", way.get((x, y), 999) <= 1)  # close enough to open a door
+                feature("move_errand_arrives", way.get((x, y), 999) <= 1)
                 feature("move_errand_done", way.get((x, y), 999) == 0)
             if u["leader"]:
                 feature("move_from_keep", bool(types.get(here_code, {}).get("keep")))
@@ -506,22 +529,46 @@ def encode(request, game, banned=()):
             if r["cost"] <= request["gold"]:
                 new_unit(("recall", r["id"], x, y), r, r["hp"], r["cost"])
 
-    sizes = {}
-    for group in groups:
-        sizes[group] = sizes.get(group, 0) + 1
-    return Encoded(planes, general, np.array([r[0] for r in rows], np.int64), np.array([r[1] for r in rows], np.int64),
-                   np.array([r[2] for r in rows], np.int64), np.array([r[3] for r in rows], np.float32),
-                   np.array([sizes[g] for g in groups], np.float32)), actions
+    return finished()
+
+
+def _add_options(choice, state, game, add, feature):
+    """The options of a dialog, or the units that one of ours can become. An option is described by its words and by
+    whether they came up in the story before: that is how a player knows a password."""
+    unit = next((u for u in state["units"] if u["id"] == choice.get("unit")), None)
+    leader = next((u for u in state["units"] if u["side"] == state["side"] and u["leader"]), None)
+    speaker = unit or leader
+    here = (speaker["x"], speaker["y"]) if speaker else (1, 1)
+    said = [set(words(option)) for option in choice["options"]]
+    for number, option in enumerate(choice["options"], 1):
+        add("choose", ("choose", number), here, here)
+        feature("option_number", number / 10)
+        if choice["kind"] == "advancement":
+            s = game.recruit_stats[option]
+            feature("option_level_up", 1)
+            feature("option_hp", s["max_hp"] / 50)
+            feature("option_moves", s["max_moves"] / 8)
+            feature("option_level", s["level"] / 3)
+            for name, power in zip(["melee", "ranged"] + ["deals_" + d for d in DAMAGE_TYPES], strength(s["attacks"])):
+                feature("option_" + name, power)
+            continue
+        own = said[number - 1] - set().union(*(s for i, s in enumerate(said, 1) if i != number))
+        feature("option_heard", len(own & game.heard) / max(len(own), 1))
+        for word in sorted(said[number - 1]):
+            value = zlib.crc32(word.encode())
+            feature(f"option_word_{value % WORD_FEATURES}", 1 if value >> 16 & 1 else -1)
 
 
 class Progress:
-    """How far the side has come, from 0 to about 0.7, using only what it has seen.
+    """How far the side has come, up to about 0.7, using only what it has seen. Wounds of the units whose death loses the
+    game count against it, and they earn nothing for walking up to the enemy while others can.
 
     Rewarding the change of such a number does not change which strategy is best
     (Ng et al. 1999, https://people.eecs.berkeley.edu/~russell/papers/icml99-shaping.pdf)."""
 
     def __init__(self):
         self.enemies = {}  # id: (location, share of hitpoints left, value) as last seen
+        self.stage, self.reached, self.before = None, 0, 0  # objectives can change during a scenario
 
     def __call__(self, request, game):
         units = {u["id"]: u for u in request["units"]}
@@ -541,6 +588,9 @@ class Progress:
             gaps = [distance(u["x"], u["y"], *h) for u in movers for h in hexes]
             return 1 - min(1, min(gaps) / size * 2) if gaps else 0
 
+        vital = {i for g in request["goals"] if g["type"] == "keep_alive" for i in g["units"]}
+        fighters = [u for u in own if u["id"] not in vital] or own
+        health = min((u["hp"] / max(u["max_hp"], 1) for u in own if u["id"] in vital), default=1)
         best = 0
         for goal in request["goals"]:
             if not goal["win"]:
@@ -550,15 +600,29 @@ class Progress:
                 left = [self.enemies[i] for i in goal["units"] if i in self.enemies]
                 alive = [e[0] for e in left if e[1] > 0]
                 if left:
-                    value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(own, alive)
+                    value = 0.75 * (1 - sum(e[1] for e in left) / len(left)) + 0.25 * closeness(fighters, alive)
             elif goal["type"] == "reach":
-                movers = [u for u in own if u["id"] in goal["units"]] if "units" in goal else own
-                value = closeness(movers, goal.get("hexes", []))
+                if "units" in goal:
+                    at = {u["id"]: (u["x"], u["y"]) for u in own}
+                    left = [way.get(at[i], 999) for i, way in errands(request, game).items()]
+                    value = 1 - min(1, min(left) / size) if left else 0
+                else:
+                    value = closeness(own, goal.get("hexes", []))
+            elif goal["type"] == "explore":
+                terrain = [code for row in game.map["terrain"] for code in row]
+                # Fog comes back, so seeing through it once is no lasting progress.
+                value = 1 - terrain.count("") / len(terrain) if "" in terrain else 0
             elif goal["type"] == "survive":
                 value = request["turn"] / max(request["turn"] + goal["turns_left"], 1)
             elif goal["type"] == "kill_count":
                 value = goal["done"] / max(goal["needed"], 1)
             best = max(best, value)
+        # When the objectives change, the new one starts where the old one ended: fulfilling a part of a scenario must not
+        # look like a step back.
+        stage = {re.sub(r"\d+", "", g["text"]) for g in request["goals"] if g["win"] and g["type"] != "unknown"}
+        if stage != self.stage:
+            self.stage, self.before = stage, self.reached
+        best = self.reached = self.before + (1 - self.before) * best
         ours = request["gold"] + sum(game.unit_stats[u["id"]]["cost"] * u["hp"] / max(u["max_hp"], 1) for u in own)
         theirs = sum(share * value for _, share, value in self.enemies.values())
-        return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1)
+        return 0.4 * best + 0.3 * max(ours, 0) / max(ours + theirs, 1) - 0.3 * (1 - min(health, 1))

@@ -12,6 +12,11 @@ local function shorter(rule, ease)
 	if first + length - 1 < last then wesnoth.wml_actions.modify_turns { value = first + length - 1 } end
 end
 
+-- More turns than the scenario allows.
+local function longer(rule, ease)
+	wesnoth.wml_actions.modify_turns { add = math.floor(rule.extra_turns * ease / 100 + 0.5) }
+end
+
 -- One unit begins further along its way to a hex, and the rest of its side goes with it.
 local function closer(rule, ease)
 	local unit = wesnoth.units.find_on_map { id = rule.unit }[1]
@@ -74,7 +79,16 @@ local function closer_and_fewer(rule, ease)
 	fewer(rule, math.min(ease * 2, 100))
 end
 
-local kinds = { shorter = shorter, closer = closer, weaker = weaker, closer_and_fewer = closer_and_fewer }
+-- A side that begins with less gold and has less income.
+local function poorer(rule, ease)
+	local side = wesnoth.sides[rule.side]
+	local part = 1 - rule.less / 100 * ease / 100
+	side.gold = math.floor(side.gold * part + 0.5)
+	side.base_income = math.floor(side.base_income * part + 0.5)
+end
+
+local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer, weaker = weaker,
+	closer_and_fewer = closer_and_fewer }
 
 function M.apply(rule, ease)
 	kinds[rule.kind](rule, ease)

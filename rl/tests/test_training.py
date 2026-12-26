@@ -11,10 +11,13 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import DISCOUNT, credit, learn, next_level, pack, recent_wins, share_games, start_worker, starts  # noqa: E402
+from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, recent_wins,  # noqa: E402
+                   share_games, start_worker, starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
-from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, cell, distance,  # noqa: E402
-                               encode, neighbours)  # noqa: E402
+from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
+                               distances, encode, errands)  # noqa: E402
+from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
+from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
@@ -47,6 +50,10 @@ class HexTest(unittest.TestCase):
         self.assertTrue(all(distance(x, y, *h) == 1 for x, y in ((4, 4), (5, 4)) for h in neighbours(x, y)))
         self.assertEqual(distance(1, 1, 5, 1), 4)
         self.assertEqual(distance(3, 2, 3, 9), 7)
+        goals, away = [(2, 3), (7, 9)], distances([(2, 3), (7, 9)], 14, 8)
+        for x in range(1, 9):
+            for y in range(1, 11):
+                self.assertEqual(away[cell(x, y)], min(distance(x, y, *g) for g in goals))
 
 
 class GameTest(unittest.TestCase):
@@ -68,6 +75,158 @@ class GameTest(unittest.TestCase):
             # A refused action is not offered again.
             self.assertNotIn(actions[3], encode(request, game, {actions[3]})[1])
             self.assertGreaterEqual(Progress()(request, game), 0)
+
+
+class ErrandTest(unittest.TestCase):
+    """A goal like "Move Arvith to the cell" is about one unit."""
+
+    def setUp(self):
+        rows = [["Gg"] * 7 for _ in range(5)]
+        for y in range(4):  # a wall with a gap at the bottom
+            rows[y][3] = "Xu"
+        rows[0][6] = "Door"
+        self.game = Namespace(map={"w": 7, "h": 5, "terrain": rows}, unit_stats={
+            n: {"move_cost": {"Gg": 1}, "max_moves": 5, "cost": 20} for n in ("Arvith", "Other")})
+
+    def request(self, x, y, goal):
+        units = [{"id": n, "x": a, "y": b, "side": 1, "enemy": False, "hp": 9, "max_hp": 9}
+                 for n, a, b in (("Arvith", x, y), ("Other", 6, 1))]
+        return {"side": 1, "gold": 0, "units": units, "goals": [{"win": True, "text": goal[0], "type": goal[0], **goal[1]}]}
+
+    def test_way_goes_around_walls_to_an_impassable_goal(self):
+        way = errands(self.request(1, 1, ("reach", {"units": ["Arvith"], "hexes": [[7, 1]]})), self.game)
+        self.assertEqual(list(way), ["Arvith"])
+        self.assertEqual(way["Arvith"][7, 1], 0)
+        self.assertEqual(way["Arvith"][7, 2], 1)
+        self.assertGreater(way["Arvith"][3, 1], distance(3, 1, 7, 1))
+
+    def test_the_next_objective_is_not_a_step_back(self):
+        progress = Progress()
+        reach = ("reach", {"units": ["Arvith"], "hexes": [[7, 1]]})
+        early = progress(self.request(1, 1, ("survive", {"turns_left": 1}) ) | {"turn": 9}, self.game)
+        switched = progress(self.request(1, 1, reach), self.game)
+        nearer = progress(self.request(5, 3, reach), self.game)
+        self.assertLessEqual(early, switched)
+        self.assertLess(switched, nearer)
+
+
+class ProgressTest(unittest.TestCase):
+    def progress(self, vital_hp=20, vital_at=(1, 1), other_at=(1, 1)):
+        rows = [["Gg"] * 20 for _ in range(5)]
+        ids = {"Arvith": (1, vital_at, vital_hp), "Other": (1, other_at, 20), "Warlord": (2, (20, 1), 20)}
+        units = [{"id": i, "x": x, "y": y, "side": side, "enemy": side == 2, "hp": hp, "max_hp": 20}
+                 for i, (side, (x, y), hp) in ids.items()]
+        game = Namespace(map={"w": 20, "h": 5, "terrain": rows}, unit_stats={i: {"cost": 20} for i in ids})
+        return Progress()({"side": 1, "gold": 0, "units": units, "goals": [
+            {"win": True, "text": "a", "type": "defeat", "units": ["Warlord"]},
+            {"win": False, "text": "b", "type": "keep_alive", "units": ["Arvith"]}]}, game)
+
+    def test_units_we_must_not_lose(self):
+        self.assertGreater(self.progress(other_at=(15, 1)), self.progress())
+        self.assertAlmostEqual(self.progress(vital_at=(15, 1)), self.progress())  # nothing for walking ahead
+        self.assertGreater(self.progress() - self.progress(vital_hp=10), 0.15)
+
+
+class SurroundingsTest(unittest.TestCase):
+    """A row of grass with a wall, an orc on the left and our two units on the right."""
+
+    def look(self, orc, other, moves=2):
+        rows = [["Gg"] * 9 for _ in range(5)]
+        for y in range(5):
+            rows[y][5] = "Xu"
+        stats = {"type": "x", "move_cost": {"Gg": 1}, "alignment": "neutral", "resist": {"blade": 50}, "max_moves": moves,
+                 "attacks": [{"damage": 10, "strikes": 2, "type": "blade"}, {"damage": 3, "strikes": 1, "type": "blade"}]}
+        game = Namespace(map={"w": 9, "h": 5, "terrain": rows}, unit_stats=dict.fromkeys(("Orc", "Arvith", "Other"), stats))
+        units = [{"id": n, "x": x, "y": y, "enemy": n == "Orc", "light": 0, "hp": 20}
+                 for n, (x, y) in (("Orc", orc), ("Arvith", (9, 5)), ("Other", other))]
+        return Surroundings({"units": units}, game).for_unit(units[1])
+
+    def test_enemies_strike_as_far_as_they_can_walk(self):
+        look = self.look((1, 3), (9, 1))
+        self.assertEqual(look((4, 3), 0.5), (0, 0, 1, 5.0))  # 2 moves and a blow; 20 damage, halved by resistance and luck
+        self.assertEqual(look((5, 3), 0.5), (0, 0, 0, 0))
+        self.assertEqual(self.look((5, 3), (9, 1), 9)((8, 3), 1)[2], 0)  # not through the wall
+
+    def test_friends_take_the_places_to_attack_from(self):
+        self.assertEqual(self.look((1, 3), (2, 3), 1)((3, 3), 1)[0], 1)
+        near = self.look((1, 3), (5, 3))((3, 3), 1)
+        self.assertEqual(near[:3], (0, 1, 1))
+        alone, side_by_side = self.look((1, 1), (9, 1), 1), self.look((1, 1), (2, 1), 1)
+        self.assertEqual(alone((3, 1), 1)[2], 1)
+        self.assertEqual(side_by_side((3, 1), 1)[2], 0)
+
+    def test_a_dead_enemy_is_no_danger(self):
+        look = self.look((1, 3), (9, 1))
+        self.assertEqual(look((3, 3), 1, "Orc")[2:], (0, 0))
+
+    def test_the_network_sees_the_danger_of_attacking(self):
+        with Game("RL_Test", "rl_tiny") as game:
+            request = game.next_request()
+            hero, foe = (next(u for u in request["units"] if u["id"] == i) for i in ("Hero", "Foe"))
+            foe["x"], foe["y"] = neighbours(hero["x"], hero["y"])[0]
+            attacks = len(game.unit_stats["Hero"]["attacks"])
+            danger = []
+            for kill in (0, 0.5, 1):
+                state = {**request, "attacks": [[hero["x"], hero["y"], foe["x"], foe["y"]]], "odds": [[1] + [[kill, 0, 5, 5]] * attacks]}
+                position, actions = encode(state, game)
+                row = next(i for i, a in enumerate(actions) if a[0] == "attack")
+                danger.append(position.features[row, FEATURE["attack_threat_damage"]])
+                self.assertEqual(danger[-1], position.features[row, FEATURE["attack_threat_protected"]])  # Hero must live
+            self.assertGreater(danger[0], 0)
+            self.assertAlmostEqual(danger[1], danger[0] / 2, places=5)
+            self.assertEqual(danger[2], 0)
+
+
+
+class ChoiceTest(unittest.TestCase):
+    def test_options_are_described(self):
+        network, seen = Network(16, 2), {}
+        torch.nn.init.normal_(network.score[-1].weight)
+        policy = LearnedPolicy(network, seed=1, record=(record := []))
+        with Game("RL_Test", "rl_test") as game:
+            while len(seen) < 2 and (request := game.next_request()) is not None:
+                if request["t"] == "choice":
+                    seen[request["kind"]] = encode(request, game), request["options"]
+                    game.reply(policy(request, game))
+                else:
+                    foe, veteran = ({u["id"]: u for u in request["units"]}[i] for i in ("Foe", "Veteran"))
+                    attack = [a for a in request["attacks"] if a[:2] == [veteran["x"], veteran["y"]]]
+                    near = [h for h in veteran["reach"] if tuple(h) in neighbours(foe["x"], foe["y"])]
+                    game.reply(("attack", *attack[0], 1) if attack else
+                               ("move", veteran["x"], veteran["y"], *near[0]) if near else ("end",))
+        self.assertEqual(len(record), len(seen))
+        (story, actions), _ = seen["story"]
+        self.assertEqual(actions, [("choose", 1), ("choose", 2)])
+        self.assertTrue((story.features[0] != story.features[1]).any())
+        (level_up, actions), options = seen["advancement"]
+        self.assertEqual(len(actions), len(options))
+        self.assertTrue((level_up.features[:, FEATURE["option_hp"]] > 0).all())
+        self.assertEqual(level_up.planes[PLANE["own"]].flat[level_up.sources[0]], 1)
+
+    def test_password(self):
+        state = {"t": "obs", "units": [], "side": 1}
+        choice = {"t": "choice", "kind": "story", "options": ["Halibut!", "Swordfish!"], "state": state}
+        rows = []
+
+        def add(_, action, source, target):
+            rows.append({})
+        _add_options(choice, state, Namespace(heard={"the", "password", "is", "swordfish"}), add,
+                     lambda name, value: rows[-1].update({name: value}))
+        self.assertEqual([r["option_heard"] for r in rows], [0, 1])
+
+
+class RecordingTest(unittest.TestCase):
+    def test_a_recorded_network_did_what_the_recording_says(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = LearnedPolicy(Network(16, 2), seed=1, record=(record := []))
+            record_game("RL_Test/rl_test", f"{tmp}/1.jsonl.gz", policy)
+            found = list(encoded_examples(f"{tmp}/1.jsonl.gz"))
+        self.assertGreater(len(found), 0)
+        self.assertEqual(len(found), len(record))
+        for (position, numbers, _), (_, seen, index, *_) in zip(found, record):
+            self.assertEqual(numbers, [index])
+            np.testing.assert_array_equal(position.features, seen.features)
+            np.testing.assert_array_equal(position.planes, seen.planes)
 
 
 class NetworkTest(unittest.TestCase):
@@ -207,57 +366,7 @@ class MemoryTest(unittest.TestCase):
                     self.assertAlmostEqual(value, gain / 8)
 
 
-class SurroundingsTest(unittest.TestCase):
-    """A row of grass with a wall, an orc on the left and our two units on the right."""
-
-    def look(self, orc, other, moves=2):
-        rows = [["Gg"] * 9 for _ in range(5)]
-        for y in range(5):
-            rows[y][5] = "Xu"
-        stats = {"type": "x", "move_cost": {"Gg": 1}, "alignment": "neutral", "resist": {"blade": 50}, "max_moves": moves,
-                 "attacks": [{"damage": 10, "strikes": 2, "type": "blade"}, {"damage": 3, "strikes": 1, "type": "blade"}]}
-        game = Namespace(map={"w": 9, "h": 5, "terrain": rows}, unit_stats=dict.fromkeys(("Orc", "Arvith", "Other"), stats))
-        units = [{"id": n, "x": x, "y": y, "enemy": n == "Orc", "light": 0, "hp": 20}
-                 for n, (x, y) in (("Orc", orc), ("Arvith", (9, 5)), ("Other", other))]
-        return Surroundings({"units": units}, game).for_unit(units[1])
-
-    def test_enemies_strike_as_far_as_they_can_walk(self):
-        look = self.look((1, 3), (9, 1))
-        self.assertEqual(look((4, 3), 0.5), (0, 0, 1, 5.0))  # 2 moves and a blow; 20 damage, halved by resistance and luck
-        self.assertEqual(look((5, 3), 0.5), (0, 0, 0, 0))
-        self.assertEqual(self.look((5, 3), (9, 1), 9)((8, 3), 1)[2], 0)  # not through the wall
-
-    def test_friends_take_the_places_to_attack_from(self):
-        self.assertEqual(self.look((1, 3), (2, 3), 1)((3, 3), 1)[0], 1)
-        near = self.look((1, 3), (5, 3))((3, 3), 1)
-        self.assertEqual(near[:3], (0, 1, 1))
-        alone, side_by_side = self.look((1, 1), (9, 1), 1), self.look((1, 1), (2, 1), 1)
-        self.assertEqual(alone((3, 1), 1)[2], 1)
-        self.assertEqual(side_by_side((3, 1), 1)[2], 0)
-
-    def test_a_dead_enemy_is_no_danger(self):
-        look = self.look((1, 3), (9, 1))
-        self.assertEqual(look((3, 3), 1, "Orc")[2:], (0, 0))
-
-    def test_the_network_sees_the_danger_of_attacking(self):
-        with Game("RL_Test", "rl_tiny") as game:
-            request = game.next_request()
-            hero, foe = (next(u for u in request["units"] if u["id"] == i) for i in ("Hero", "Foe"))
-            foe["x"], foe["y"] = neighbours(hero["x"], hero["y"])[0]
-            attacks = len(game.unit_stats["Hero"]["attacks"])
-            danger = []
-            for kill in (0, 0.5, 1):
-                state = {**request, "attacks": [[hero["x"], hero["y"], foe["x"], foe["y"]]], "odds": [[1] + [[kill, 0, 5, 5]] * attacks]}
-                position, actions = encode(state, game)
-                row = next(i for i, a in enumerate(actions) if a[0] == "attack")
-                danger.append(position.features[row, FEATURE["attack_threat_damage"]])
-                self.assertEqual(danger[-1], position.features[row, FEATURE["attack_threat_protected"]])  # Hero must live
-            self.assertGreater(danger[0], 0)
-            self.assertAlmostEqual(danger[1], danger[0] / 2, places=5)
-            self.assertEqual(danger[2], 0)
-
-
-class ErrandTest(unittest.TestCase):
+class ErrandInGameTest(unittest.TestCase):
     def test_only_the_named_unit_is_shown_the_way(self):
         with Game("Secrets of the Ancients", "01_Slipping_Away", ease=100) as game:
             request = game.next_request()
@@ -266,6 +375,25 @@ class ErrandTest(unittest.TestCase):
             closer, done = (position.features[:, FEATURE[f]] for f in ("move_errand_closer", "move_errand_done"))
             self.assertEqual({hexes[actions[i][1:3]] for i in np.flatnonzero(closer)}, {"Ardonna"})
             self.assertEqual({actions[i][3:] for i in np.flatnonzero(done)}, {(39, 2)})
+
+
+class StartsTest(unittest.TestCase):
+    def test_a_win_makes_a_start_for_the_next_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network, tmp = f"{tmp}/n.pt", Path(tmp)
+            save(network, Network(16, 2))
+            following = ["RL_Test/rl_second"]
+            for seed in range(20):  # the network knows nothing, but the enemy is weak
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp))
+                if row["result"] == "victory":
+                    break
+            self.assertEqual(row["result"], "victory")
+            self.assertEqual(len(steps), row["decisions"])
+            (start,) = find_starts(tmp, following)[following[0]]
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp))
+            self.assertIn(row["result"], ("victory", "defeat"))
+            drop_old_starts(tmp, following, keep=1)
+            self.assertEqual(len(find_starts(tmp, following)), 1)
 
 
 class EasierTest(unittest.TestCase):
@@ -293,10 +421,18 @@ class EasierTest(unittest.TestCase):
         self.assertGreater(gaps[1], gaps[2])
         self.assertEqual(gaps[3], 1)
 
+    def test_more_turns(self):
+        for ease, turns in ((0, 24), (50, 34), (100, 44)):
+            with Game("Two_Brothers", "03_Guarded_Castle", ease=ease) as game:
+                game.next_request()  # the password
+                game.reply(1)
+                self.assertEqual(game.next_request()["max_turns"], turns)
+
     def test_levels(self):
         def rows(level, won, lost):
             return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
         self.assertEqual(next_level(100, rows(100, 5, 5)), 97)
+        self.assertEqual(next_level(100, rows(100, 8, 2)), 85)
         self.assertEqual(next_level(60, rows(60, 0, 10)), 62)
         self.assertEqual(next_level(60, rows(60, 3, 7)), 60)
         self.assertEqual(next_level(60, rows(60, 4, 6)), 57)

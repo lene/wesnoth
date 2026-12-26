@@ -59,8 +59,21 @@ To start from a copy of the built-in AI instead of from nothing:
     python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 \
         --rate 1e-4 --entropy 0.003 --games 192 --passes 2 --batch 512 --scenarios Two_Brothers/01_Rooting_Out_a_Mage
 
-With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, or with fewer or weaker enemies. The start moves back to the real one as
+With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, have more turns, or fewer, weaker or poorer enemies. The start moves back to the real one as
 the bot wins more. `log.jsonl` shows these games separately, and one game in eight always uses the real start.
+
+### Whole campaigns
+
+    python3 campaign.py Two_Brothers/01_Rooting_Out_a_Mage --policy out/x/latest.pt --games 40 --starts out/starts
+    python3 train.py out/y --start out/x/latest.pt --starts out/starts --scenarios Two_Brothers/01_Rooting_Out_a_Mage \
+        Two_Brothers/02_The_Chase Two_Brothers/03_Guarded_Castle Two_Brothers/04_Return_to_the_Village
+
+`campaign.py` plays scenario after scenario until the first defeat and shows how often each one is won. The gold and units
+that are left go into the next scenario. With `--starts`, both programs keep the start of the next scenario after every win,
+and `train.py` begins each game with a random one of these. A scenario that has no start yet begins as if it were the first.
+
+`--difficulty 1` plays the easiest version. Without it, Wesnoth uses "NORMAL", also for campaigns that have no such
+difficulty: Two Brothers is then as hard as its difficulty 2, "Challenging".
 
 `RL_Test/rl_tiny` is a tiny made-up battle that only serves to find bugs in the training code.
 
@@ -92,7 +105,10 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
   specials and loyalty. Unit stats come separately and only when they change.
 - **Goals:** `goals/scenarios.json` maps the objectives shown on screen to goals such as "defeat", "reach" or "keep alive".
   Objectives not listed there arrive with type "unknown".
-- **Choices:** story choices, other dialogs and level-ups arrive as a list of options.
+- **Choices:** story choices, other dialogs and level-ups arrive as a list of options, with what the side sees at that
+  moment. The network knows an option by its words, whether those came up in the story before (that is how a player knows a
+  password), and for level-ups by the stats of the new unit.
+- **Exploring:** for objectives like "Rescue Baran", where the place is unknown, the goal is the edge of the known map.
 - **Memory:** `wesnoth_rl/memory.py` keeps where enemies were seen last, until the side sees them again or sees them die.
 - **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there
   next turn, and how much damage they would do on average.
@@ -109,12 +125,16 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - `src/ai/actions.cpp`, `src/ai/default/ca.cpp`: an "ai action" event before each AI action, for the recordings.
 - `src/actions/advancement.cpp`: such a side chooses its own level-ups instead of always getting the first option.
 - `src/game_initialization/playcampaign.cpp`: without graphics, replays are saved after defeats too.
+- `src/game_initialization/singleplayer.cpp`: `--campaign-difficulty` works. Wesnoth 1.18.8 reads it, but ignores it.
 
 ## Known gaps
 
-- Later scenarios started directly lack the veterans and gold a player would bring.
+- Later scenarios started without `--starts` lack the veterans and gold a player would bring.
+- The texts shown between scenarios are skipped, so the network never hears them. Hints in the objectives are not used.
+- `campaign.py --gui` has not been tried yet. After a victory, Wesnoth waits for a click before the next scenario.
+- `aws/worker.py` does not save the directory given with `--starts` yet.
 - Right-click menu actions that some scenarios add are not available to the program.
 - When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
-- The network does not learn story choices and level-ups yet. It picks those at random.
+- Networks trained before December 25, 2026 pick story choices and level-ups at random until they are trained further.
 - `--seed` only fixes the random policy. Wesnoth's own dice still differ between games.
 - Recruit options come without movement costs, defense or resistances. Those are known once a unit is on the map.

@@ -1,4 +1,7 @@
 {
+  "RL_Test/rl_second": [
+    {"text": "Find Foe", "type": "explore"}
+  ],
   "RL_Test/rl_tiny": [
     {"text": "Defeat Foe", "type": "defeat", "units": ["Foe"]},
     {"text": "Death of Hero", "type": "keep_alive", "units": ["Hero"]}
@@ -6,6 +9,24 @@
   "Two_Brothers/01_Rooting_Out_a_Mage": [
     {"text": "Slay Mordak, the evil mage", "type": "defeat", "units": ["Mordak"]},
     {"text": "Death of Arvith", "type": "keep_alive", "units": ["Arvith"]}
+  ],
+  "Two_Brothers/02_The_Chase": [
+    {"text": "Fight your way through the woods|Catch the kidnappers", "type": "explore"},
+    {"text": "Kill the Dark Adept", "type": "defeat", "units": ["Muff Toras"]},
+    {"text": "Death of Arvith", "type": "keep_alive", "units": ["Arvith"]}
+  ],
+  "Two_Brothers/03_Guarded_Castle": [
+    {"text": "Rescue Baran", "type": "explore"},
+    {"text": "Kill the dark sorcerer", "type": "defeat", "units": ["Rotharik"]},
+    {"text": "Move Arvith to the cell", "type": "reach", "units": ["Arvith"], "item": "gate-rusty-se"},
+    {"text": "Death of Arvith", "type": "keep_alive", "units": ["Arvith"]},
+    {"text": "Death of Baran", "type": "keep_alive", "units": ["Baran"]}
+  ],
+  "Two_Brothers/04_Return_to_the_Village": [
+    {"text": "Find out what is happening", "type": "explore"},
+    {"text": "Slay the Orcish Warlord", "type": "defeat", "units": ["Tairach"]},
+    {"text": "Death of Arvith", "type": "keep_alive", "units": ["Arvith"]},
+    {"text": "Death of Baran", "type": "keep_alive", "units": ["Baran"]}
   ],
   "The_South_Guard/01_Born_to_the_Banner": [
     {"text": "Investigate the river fort", "type": "reach", "item": "gohere"},
