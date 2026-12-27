@@ -78,7 +78,7 @@ def main():
         for scenario in scenarios:
             began = time.monotonic()
             jobs = [(path, 0, scenario, random.getrandbits(48), False, True, 0, ease, None,
-                     random.choice(carried[scenario]) if scenario in carried and carries_over(scenario, ease) else None, None, False)
+                     random.choice(carried[scenario]) if scenario in carried and carries_over(scenario, ease) else None, None, False, False)
                     for ease in starts(levels.get(scenario, 0), args.games, random)]
             random.shuffle(jobs)
             games = play_many(pool, jobs)

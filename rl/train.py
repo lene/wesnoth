@@ -34,6 +34,7 @@ from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
+PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
 _loaded = (None, None)  # each process keeps the network it used last
 
 
@@ -60,20 +61,22 @@ def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
     None, or the directory for starts of later scenarios and the scenarios that need them."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
-    record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
-    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out)
-    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out}
+    record, progress, potentials, purchases, seconds = [], Progress(), [], [], time.monotonic()
+    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
+    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     key, difficulty = with_difficulty(scenario, difficulty)
     try:
         with Game(*key.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
             while (request := game.next_request()) is not None:
                 potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
-                game.reply(policy(request, game))
+                action = policy(request, game)
+                game.reply(action)
                 if len(record) > len(potentials):
                     potentials.append(potential)
+                    purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall"))
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
@@ -86,20 +89,24 @@ def play(job):
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0)
+    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
 
 
-def credit(values, potentials, outcome):
+def credit(values, potentials, outcome, purchases=()):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
-    the value estimate. The reward is the outcome at the end, plus the change in progress at each step."""
-    n, advantages, running = len(values), np.zeros(len(values), np.float32), 0.0
+    the value estimate. The reward is the outcome at the end, plus the change in progress at each step.
+    `purchases` says for each decision whether it bought a unit."""
+    n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
+    judged = np.zeros(n, np.float32)
     for t in reversed(range(n)):
         last = t == n - 1
         reward = (outcome if last else DISCOUNT * potentials[t + 1]) - potentials[t]
-        running = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t] + (0 if last else DISCOUNT * TRACE * running)
-        advantages[t] = running
-    return advantages, advantages + np.array(values, np.float32)
+        surprise = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t]
+        running = surprise + (0 if last else DISCOUNT * TRACE * running)
+        patient = surprise + (0 if last else DISCOUNT * PURCHASE_TRACE * patient)
+        advantages[t], judged[t] = running, patient if len(purchases) and purchases[t] else running
+    return judged, advantages + np.array(values, np.float32)
 
 
 def gradient(job):
@@ -226,10 +233,11 @@ def recent_wins(wins, rows):
 
 def summarize(rows):
     out = {}
-    for scenario, easier, out_there in sorted({(r["scenario"], r["ease"] > 0, r["leader_out"]) for r in rows}):
-        done = [r for r in rows if (r["scenario"], r["ease"] > 0, r["leader_out"]) == (scenario, easier, out_there)
-                and r["result"] != "failed"]
-        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "")
+    def kind(r):
+        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"]
+    for scenario, easier, out_there, buy_well in sorted({kind(r) for r in rows}):
+        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well) and r["result"] != "failed"]
+        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "")
         n = max(len(done), 1)
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
@@ -290,6 +298,11 @@ def main():
     parser.add_argument("--leader-out", type=float, default=0, metavar="SHARE",
                         help="in this share of the games, a leader without the money to recruit has to leave the keep, so "
                              "that the bot learns what else a leader is good for")
+    parser.add_argument("--buy-well", type=float, default=0, metavar="SHARE",
+                        help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
+                             "recruits only one type, and its leader stays while there is money to recruit, so that it "
+                             "learns what other purchases are good for")
+    parser.add_argument("--buy-well-in", nargs="+", metavar="SCENARIO", help="only in these scenarios; default: all")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")
@@ -310,7 +323,7 @@ def main():
     if args.evaluate:
         path = str(args.generation or latest)
         jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if with_difficulty(s)[0] in EASIER else 0,
-                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0) for n in range(args.evaluate) for s in args.scenarios]
+                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -356,7 +369,7 @@ def main():
         share = share_games(args.games, wins)
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
-                 random.random() < args.leader_out)
+                 random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)

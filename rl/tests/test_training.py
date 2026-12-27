@@ -19,7 +19,7 @@ from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progre
 from wesnoth_rl.game import read_stats  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
-from wesnoth_rl.learned_policy import LearnedPolicy, waiting  # noqa: E402
+from wesnoth_rl.learned_policy import LearnedPolicy, waiting, wasteful  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
@@ -292,6 +292,19 @@ class LeaderTest(unittest.TestCase):
         self.assertEqual(waiting({**request, "units": [{**leader, "x": 2}]}, game), set())  # not on a keep
         self.assertEqual(waiting({**request, "units": [{**leader, "moves": 0}]}, game), set())
 
+    def test_wasteful_purchases(self):
+        game = Namespace(recruit_stats={"Spearman": {"cost": 14}, "Footpad": {"cost": 14}})
+        unit = {"side": 1, "leader": False, "type": "Footpad"}
+        request = {"units": [unit] * 2, "side": 1, "gold": 20, "recruits": ["Spearman", "Footpad"], "recruit_hexes": [[1, 1]],
+                   "recall": [{"id": "a", "type": "Footpad", "cost": 20}, {"id": "b", "type": "Outlaw", "cost": 20}]}
+        self.assertEqual(wasteful(request, game), {("recall", "a", 1, 1)})
+        self.assertEqual(wasteful({**request, "units": [unit] * 3}, game), {("recall", "a", 1, 1), ("recruit", "Footpad", 1, 1)})
+        self.assertEqual(wasteful({**request, "units": [unit] * 3, "recruits": ["Footpad"]}, game), {("recall", "a", 1, 1)})
+        leader = {"side": 1, "leader": True, "type": "Captain", "x": 1, "y": 1, "reach": [[2, 1]]}
+        request = {**request, "units": [leader], "recall": []}
+        self.assertEqual(wasteful(request, game), {("move", 1, 1, 2, 1)})
+        self.assertEqual(wasteful({**request, "gold": 13}, game), set())
+
 
 class LearnTest(unittest.TestCase):
     def test_several_processes_learn_the_same_as_one(self):
@@ -407,15 +420,15 @@ class StartsTest(unittest.TestCase):
             save(network, Network(16, 2))
             following = ["RL_Test/rl_second"]
             for seed in range(20):  # the network knows nothing, but the enemy is weak
-                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, (tmp, following), False))
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, (tmp, following), False, False))
                 if row["result"] == "victory":
                     break
             self.assertEqual(row["result"], "victory")
             self.assertEqual(len(steps), row["decisions"])
             (start,) = find_starts(tmp, following)[following[0]]
-            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, (tmp, following), False))
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, (tmp, following), False, False))
             self.assertIn(row["result"], ("victory", "defeat"))
-            row, _ = play((network, 0, "RL_Test/rl_test@1", seed, False, True, 0, 0, None, None, (tmp, following), False))
+            row, _ = play((network, 0, "RL_Test/rl_test@1", seed, False, True, 0, 0, None, None, (tmp, following), False, False))
             self.assertIn(row["result"], ("victory", "defeat"))  # a win leads to rl_second@1, which nobody asked for
             self.assertFalse((tmp / "RL_Test" / "rl_second@1").exists())
             drop_old_starts(tmp, following, keep=1)
@@ -484,6 +497,12 @@ class CreditTest(unittest.TestCase):
         advantages, returns = credit(values, potentials, 1.0)
         np.testing.assert_allclose(advantages, 0, atol=1e-6)
         np.testing.assert_allclose(returns, values, atol=1e-6)
+
+    def test_early_purchases_get_credit_for_the_win(self):
+        advantages, returns = credit([0.0] * 100, [0.0] * 100, 1.0, [True, True] + [False] * 98)
+        self.assertGreater(advantages[1], 0.5)
+        self.assertLess(advantages[2], 0.01)
+        np.testing.assert_allclose(returns, credit([0.0] * 100, [0.0] * 100, 1.0)[0], atol=1e-6)
 
 
 if __name__ == "__main__":
