@@ -329,12 +329,12 @@ class LearnTest(unittest.TestCase):
         old, record = positions("RL_Test/rl_tiny", 20)
         args = Namespace(clip=0.2, value_weight=0, entropy=0, passes=3, batch=20, workers=1, teach=1)
         # Nothing to learn from the result: every decision was as good as expected.
-        steps = [(pack(r[1]), r[2], r[3], 0.0, 0.0, [0]) for r in record]
+        steps = [(pack(r[1]), r[2], r[3], 0.0, 0.0, ([0], [1])) for r in record]
 
         def wanted(network):
             network.eval()
             with torch.inference_mode():
-                return sum(float(network(collate([r[1]]))[0].exp()[0]) for r in record)
+                return sum(float((p := network(collate([r[1]]))[0].exp())[0] / (p[0] + p[1])) for r in record)
         network = Network(**old.config)
         network.load_state_dict(old.state_dict())
         learn(network, torch.optim.SGD(network.parameters(), 0.1), steps, args)

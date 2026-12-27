@@ -128,12 +128,12 @@ def gradient(job):
     entropy = -(logp.exp() * logp).sum()
     lesson = 0
     if args.teach:
-        # Where a rule like --buy-well ruled something out: how much the network still wants that.
-        ruled_out = torch.zeros_like(logp)
+        # Where a rule like --buy-well ruled out some purchases: the share they have among all purchases. Only the share,
+        # because pushing down their probability itself would push up everything else, such as leaving the keep.
         for first, s in zip((torch.cumsum(counts, 0) - counts).tolist(), steps):
-            ruled_out[[first + i for i in s[5]]] = 1
-        wanted = torch.zeros(len(steps), device=device).index_add(0, batch["owner"], logp.exp() * ruled_out)
-        lesson = -torch.log1p(-wanted.clamp(max=0.99)).sum()
+            if s[5]:
+                bad, good = (logp[[first + i for i in part]].logsumexp(0) for part in s[5])
+                lesson = lesson + torch.logaddexp(bad, good) - good
     (-gain + args.value_weight * error - args.entropy * entropy + args.teach * lesson).backward()
     found = torch.cat([p.grad.flatten() for p in network.parameters()])
     return found.cpu().numpy(), {"value_error": error.item(), "entropy": entropy.item(),
