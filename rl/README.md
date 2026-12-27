@@ -116,8 +116,8 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
   practice games. By itself the bot let him wait there all game, and so never learned what else he is good for.
 - **Purchases:** with `--buy-well 0.5`, the bot buys an army of more than one type in half of the practice games,
   recalls no unit that is cheaper to recruit, and keeps the leader at home until the money is spent. By itself it recalled ordinary Footpads for 20 gold, though new ones cost 14.
-- **Gold for later:** `--rich WEIGHT --rich-in SCENARIO` makes a victory that carries little gold into the next scenario worth less. On Challenging, from the same 36
-  starts of Two Brothers 2, the bot won 0 games with 30 gold carried over and 5 with 80 (7 and 21 with 72% of the enemies).
+- **Consequences for later scenarios:** with `--campaign`, a victory earns more, the better the campaign usually goes on from there. A small model learns this from
+  the practice games, for gold, veterans and experience (`wesnoth_rl/prospects.py`).
 - **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there
   next turn, and how much damage they would do on average.
 - **Network:** `wesnoth_rl/encode.py` turns an observation into numbers. Units and terrain are described by their stats,

@@ -29,12 +29,12 @@ from wesnoth_rl import Game, GameError
 from wesnoth_rl.game import EASIER, difficulty_of
 from wesnoth_rl.encode import Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
+from wesnoth_rl.prospects import Prospects, by_scenario, carried, success
 from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
 ENOUGH = 8  # games at the current level before it can change, see --easier
-PLENTY = 100  # gold for the next scenario that makes a victory worth its full reward, see --rich
 _loaded = (None, None)  # each process keeps the network it used last
 
 
@@ -54,7 +54,7 @@ def unpack(data):
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, rich = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, prospects, levels = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, purchases, seconds = [], Progress(), [], [], time.monotonic()
@@ -63,6 +63,8 @@ def play(job):
     try:
         with Game(*scenario.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
             row["lower_difficulty"] = below(game.difficulty, difficulty)
+            if start:
+                row["carried"] = carried(start)
             while (request := game.next_request()) is not None:
                 potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
                 action = policy(request, game)
@@ -73,21 +75,19 @@ def play(job):
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
-                row["gold"] = game.save_start(starts / game.key / f"{uuid.uuid4().hex}.gz")
+                path = starts / game.key / f"{uuid.uuid4().hex}.gz"
+                row["gold"] = game.save_start(path)
+                if prospects:
+                    row["worth"] = prospects.worth(game.key, carried(path), levels.get(game.key, 0), row["lower_difficulty"])
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    outcome = -1.0 if row["result"] != "victory" else worth(row["gold"], rich) if rich and "gold" in row else 1.0
+    outcome = success(True, row.get("worth")) if row["result"] == "victory" else -1.0
     advantages, returns = credit(values, potentials, outcome, purchases)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
-
-
-def worth(gold, weight):
-    """The reward for a victory that carries this much gold into the next scenario, at most 1. Always more than a defeat."""
-    return 1 - weight * (1 - min(max(gold, 0) / PLENTY, 1))
 
 
 def credit(values, potentials, outcome, purchases=()):
@@ -230,6 +230,19 @@ def advance(levels, waiting, rows):
     return after
 
 
+def remember(path, rows):
+    """Keeps how the games that began with the units of an earlier win went on, to learn what such a start is worth."""
+    with open(path, "a") as f:
+        for r in rows:
+            if "carried" in r and r["result"] != "failed":
+                f.write(json.dumps({**{k: r[k] for k in ("scenario", "carried", "ease", "lower_difficulty", "buy_well")},
+                                    "success": success(r["result"] == "victory", r.get("worth"))}) + "\n")
+
+
+def recall(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
 def summarize(rows):
     out = {}
     def kind(r):
@@ -244,6 +257,9 @@ def summarize(rows):
         gold = [r["gold"] for r in done if "gold" in r]
         if gold:
             out[scenario]["gold"] = round(sum(gold) / len(gold), 1)
+        worth = [r["worth"] for r in done if r.get("worth") is not None]
+        if worth:
+            out[scenario]["worth"] = round(sum(worth) / len(worth), 3)
     return out
 
 
@@ -283,10 +299,9 @@ def main():
     parser.add_argument("--progress-in", nargs="+", default=[], metavar="SCENARIO",
                         help="give the full reward for progress in these scenarios, whatever --progress says. For "
                              "scenarios that are never won, where the outcome alone teaches nothing")
-    parser.add_argument("--rich", type=float, default=0, metavar="WEIGHT",
-                        help="a victory without gold for the next scenario earns this much less than one with plenty (0 to 1). "
-                             "Needs --starts, where the gold is read")
-    parser.add_argument("--rich-in", nargs="+", default=[], metavar="SCENARIO", help="the scenarios where --rich counts")
+    parser.add_argument("--campaign", action="store_true",
+                        help="with --starts: a victory earns more, the better the campaign usually goes on from there. "
+                             "See wesnoth_rl/prospects.py")
     parser.add_argument("--half-precision", action="store_true", help="learn faster on some processors with bfloat16 (AMX), but far slower on AWS Graviton")
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
@@ -328,7 +343,7 @@ def main():
     if args.evaluate:
         path = str(args.generation or latest)
         jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if s in EASIER else 0,
-                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0, 0) for n in range(args.evaluate) for s in args.scenarios]
+                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0, None, {}) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -369,6 +384,7 @@ def main():
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
         carried = find_starts(args.starts, args.scenarios)
+        prospects = Prospects(by_scenario(recall(args.directory / "from-starts.jsonl")))
         started = time.monotonic()
         share = math.ceil(args.games / len(args.scenarios))
         plan = [(s, ease, start_of(s, random) if carries_over(s, ease) else None)
@@ -378,10 +394,11 @@ def main():
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start, args.starts,
                  random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios),
-                 args.rich if s in args.rich_in else 0)
+                 prospects if args.campaign else None, levels)
                 for s, ease, start in plan]
         random.shuffle(jobs)
         results = play_many(pool, jobs)
+        remember(args.directory / "from-starts.jsonl", [r for r, _ in results])
         played = time.monotonic()
         steps = [s for _, game in results for s in game]
         decisions += len(steps)

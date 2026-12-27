@@ -11,10 +11,11 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, advance, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
+from train import (DISCOUNT, advance, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.game import difficulty_of  # noqa: E402
+from wesnoth_rl.prospects import CARRIED, LATER, Prospects, success  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
@@ -332,16 +333,17 @@ class StartsTest(unittest.TestCase):
             save(network, Network(16, 2))
             following = ["RL_Test/rl_second"]
             for seed in range(20):  # the network knows nothing, but the enemy is weak
-                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp, False, False, 0))
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp, False, False, None, {}))
                 if row["result"] == "victory":
                     break
             self.assertEqual(row["result"], "victory")
             self.assertEqual(len(steps), row["decisions"])
             self.assertGreaterEqual(row["gold"], 0)
             (start,) = find_starts(tmp, following)[following[0]]
-            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False, 0))
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False, None, {}))
             self.assertIn(row["result"], ("victory", "defeat"))
             self.assertIsNone(difficulty_of(start))
+            self.assertEqual(set(row["carried"]), set(CARRIED))
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)
 
@@ -485,12 +487,6 @@ class CreditTest(unittest.TestCase):
         self.assertLess(advantages[2], 0.01)
         np.testing.assert_allclose(returns, credit([0.0] * 100, [0.0] * 100, 1.0)[0], atol=1e-6)
 
-    def test_richer_victories_are_worth_more(self):
-        self.assertEqual(worth(0, 0), 1)
-        self.assertEqual([worth(gold, 0.8) for gold in (100, 250)], [1, 1])
-        self.assertLess(worth(30, 0.8), worth(80, 0.8))
-        self.assertGreaterEqual(worth(-5, 1), 0)
-
     def test_a_start_from_a_lower_difficulty(self):
         self.assertTrue(below(1, 2))
         self.assertFalse(below(2, 2) or below(None, 2) or below(1, None))
@@ -502,6 +498,34 @@ class CreditTest(unittest.TestCase):
         self.assertEqual(len(waiting["a"]), 5)
         self.assertEqual(advance({"a": 55}, waiting, rows), {"a": 40})
         self.assertEqual(waiting, {})
+
+
+class ProspectsTest(unittest.TestCase):
+    def games(self, count, chance):
+        rng = random.Random(1)
+        for _ in range(count):
+            start = {"gold": rng.randint(0, 100), "units": rng.randint(3, 9), "cost": 100, "experience": rng.randint(0, 50)}
+            yield {"carried": start, "ease": rng.choice((0, 80)), "lower_difficulty": False, "buy_well": False,
+                   "success": float(rng.random() < chance(start))}
+
+    def test_finds_out_what_helps_later(self):
+        prospects = Prospects({"b": list(self.games(400, lambda start: start["gold"] / 100))})
+        start = {"gold": 20, "units": 6, "cost": 100, "experience": 20}
+        poor, rich = (prospects.worth("b", {**start, "gold": gold}, 80) for gold in (20, 80))
+        self.assertAlmostEqual(poor, 0.2, delta=0.12)
+        self.assertAlmostEqual(rich, 0.8, delta=0.12)
+        self.assertAlmostEqual(prospects.worth("b", {**start, "units": 9}, 80), poor, delta=0.1)
+
+    def test_does_not_judge_from_few_games(self):
+        self.assertIsNone(Prospects({"b": list(self.games(20, lambda start: 0.5))}).worth("b", {}, 0))
+
+    def test_later_scenarios_count_less(self):
+        self.assertEqual(success(False, 1.0), 0)
+        self.assertEqual(success(True, None), 1)
+        self.assertEqual(success(True, 0.0), 1 - LATER)
+        near = success(True, 1.0) - success(True, 0.0)
+        far = success(True, success(True, 1.0)) - success(True, success(True, 0.0))
+        self.assertAlmostEqual(far, near * LATER)
 
 
 if __name__ == "__main__":
