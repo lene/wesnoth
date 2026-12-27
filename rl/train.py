@@ -32,6 +32,7 @@ from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
+PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
 _loaded = (None, None)  # each process keeps the network it used last
 
 
@@ -54,16 +55,18 @@ def play(job):
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
-    record, progress, potentials, seconds = [], Progress(), [], time.monotonic()
+    record, progress, potentials, purchases, seconds = [], Progress(), [], [], time.monotonic()
     policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
     row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     try:
         with Game(*scenario.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
             while (request := game.next_request()) is not None:
                 potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
-                game.reply(policy(request, game))
+                action = policy(request, game)
+                game.reply(action)
                 if len(record) > len(potentials):
                     potentials.append(potential)
+                    purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall"))
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
@@ -74,20 +77,24 @@ def play(job):
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0)
+    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
 
 
-def credit(values, potentials, outcome):
+def credit(values, potentials, outcome, purchases=()):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
-    the value estimate. The reward is the outcome at the end, plus the change in progress at each step."""
-    n, advantages, running = len(values), np.zeros(len(values), np.float32), 0.0
+    the value estimate. The reward is the outcome at the end, plus the change in progress at each step.
+    `purchases` says for each decision whether it bought a unit."""
+    n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
+    judged = np.zeros(n, np.float32)
     for t in reversed(range(n)):
         last = t == n - 1
         reward = (outcome if last else DISCOUNT * potentials[t + 1]) - potentials[t]
-        running = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t] + (0 if last else DISCOUNT * TRACE * running)
-        advantages[t] = running
-    return advantages, advantages + np.array(values, np.float32)
+        surprise = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t]
+        running = surprise + (0 if last else DISCOUNT * TRACE * running)
+        patient = surprise + (0 if last else DISCOUNT * PURCHASE_TRACE * patient)
+        advantages[t], judged[t] = running, patient if len(purchases) and purchases[t] else running
+    return judged, advantages + np.array(values, np.float32)
 
 
 def gradient(job):

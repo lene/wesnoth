@@ -467,6 +467,12 @@ class CreditTest(unittest.TestCase):
         np.testing.assert_allclose(advantages, 0, atol=1e-6)
         np.testing.assert_allclose(returns, values, atol=1e-6)
 
+    def test_early_purchases_get_credit_for_the_win(self):
+        advantages, returns = credit([0.0] * 100, [0.0] * 100, 1.0, [True, True] + [False] * 98)
+        self.assertGreater(advantages[1], 0.5)
+        self.assertLess(advantages[2], 0.01)
+        np.testing.assert_allclose(returns, credit([0.0] * 100, [0.0] * 100, 1.0)[0], atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
