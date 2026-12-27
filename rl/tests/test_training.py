@@ -22,7 +22,7 @@ from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy, waiting, wasteful  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
-from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
+from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save, save_average  # noqa: E402
 
 
 def positions(scenario, count):
@@ -339,6 +339,17 @@ class LearnTest(unittest.TestCase):
         network.load_state_dict(old.state_dict())
         learn(network, torch.optim.SGD(network.parameters(), 0.1), steps, args)
         self.assertLess(wanted(network), wanted(old) - 0.01)
+
+
+class AverageTest(unittest.TestCase):
+    def test_moves_a_share_of_the_way_to_the_new_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Network(16, 2), Network(16, 2)
+            save_average(f"{tmp}/average.pt", old, 0.25)
+            save_average(f"{tmp}/average.pt", new, 0.25)
+            mean, _ = load(f"{tmp}/average.pt")
+            for a, b, m in zip(old.parameters(), new.parameters(), mean.parameters()):
+                torch.testing.assert_close(m, 0.75 * a + 0.25 * b)
 
 
 class StartsTest(unittest.TestCase):

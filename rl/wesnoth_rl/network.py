@@ -1,5 +1,6 @@
 """The network: looks at the map, scores every legal action and estimates how the game will end."""
 import os
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -156,6 +157,19 @@ def save(path, network, **extra):
     torch.save({"config": network.config, "planes": PLANES, "globals": GLOBALS, "features": FEATURES, "kinds": KINDS,
                 "weights": network.state_dict(), **extra}, path + ".new")
     os.replace(path + ".new", path)
+
+
+def save_average(path, network, share, **extra):
+    """A running average of the weights: the network counts `share`, what the file holds so far counts the rest. How a
+    network plays swings from round to round, and an average of several rounds plays better (arXiv 1803.05407)."""
+    weights = {k: v.clone() for k, v in network.state_dict().items()}
+    if Path(path).exists():
+        before, _ = load(path, next(network.parameters()).device)
+        for k, v in before.state_dict().items():
+            weights[k] = v + share * (weights[k] - v) if v.is_floating_point() else weights[k]
+    mean = Network(**network.config)
+    mean.load_state_dict(weights)
+    save(path, mean, **extra)
 
 
 def _add_inputs(data):

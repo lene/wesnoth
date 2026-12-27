@@ -8,7 +8,7 @@
                                                                  wins, and new wins add to these starts
 
 Each round, several processes play whole games with the current network, then the network learns from them.
-The directory gets latest.pt (network and optimizer), generation-*.pt every few rounds, and log.jsonl.
+The directory gets latest.pt (network and optimizer), average.pt with --average, generation-*.pt every few rounds, and log.jsonl.
 """
 import argparse
 import json
@@ -30,7 +30,7 @@ from wesnoth_rl.game import EASIER, difficulty_of
 from wesnoth_rl.encode import Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.prospects import Prospects, by_scenario, carried, success
-from wesnoth_rl.network import Network, collate, load, save
+from wesnoth_rl.network import Network, collate, load, save, save_average
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
@@ -330,6 +330,9 @@ def main():
                         help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
                              "recruits only one type, and its leader stays while there is money to recruit, so that it "
                              "learns what other purchases are good for")
+    parser.add_argument("--average", type=float, default=0, metavar="SHARE",
+                        help="also keep average.pt, a running average of the networks after each round, in which the newest "
+                             "counts SHARE. Practice goes on with the newest, tests are better with the average")
     parser.add_argument("--teach", type=float, default=0, metavar="WEIGHT",
                         help="besides learning from wins and defeats, move away from the purchases that --buy-well ruled out. "
                              "A win gives credit to every purchase of the game, so by itself it hardly shows which were good")
@@ -422,6 +425,8 @@ def main():
         drop_old_starts(args.starts, args.scenarios)
         levels = advance(levels, waiting, [r for r, _ in results])
         save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, waiting=waiting)
+        if args.average:
+            save_average(args.directory / "average.pt", network, args.average, round=number, decisions=decisions)
         if number % args.keep_every == 0:
             save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
         with open(args.directory / "log.jsonl", "a") as f:
