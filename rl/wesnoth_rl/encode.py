@@ -17,7 +17,7 @@ from .game import words
 from .hexes import distance, neighbours
 
 DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
-KINDS = ["end", "move", "attack", "recruit", "recall", "stop", "choose"]
+KINDS = ["end", "move", "attack", "recruit", "recall", "stop", "choose", "menu"]
 WORD_FEATURES = 16
 ABILITIES = ["heals", "cures", "regenerates", "leadership", "skirmisher", "hides", "resistance", "illuminates", "teleport"]
 # What weapon specials do, by the names in data/core. Campaigns can have others, which the network does not see.
@@ -521,6 +521,16 @@ def encode(request, game, banned=()):
             if r["cost"] <= request["gold"]:
                 new_unit(("recall", r["id"], x, y), r, r["hp"], r["cost"])
 
+    # Right-click actions of the scenario. Their price, if any, is only in the text.
+    for x, y, name, text in request.get("menu") or ():
+        price = re.search(r"(\d+) gold", text, re.IGNORECASE)
+        price = int(price[1]) if price else 0
+        if price <= request["gold"]:
+            add(("menu", name), ("menu", name, x, y), (x, y), (x, y))
+            feature("unit_cost", price / 40)
+            feature("unit_gold_left", (request["gold"] - price) / 100)
+            _add_words(set(words(text)), feature)
+
     return finished()
 
 
@@ -546,9 +556,13 @@ def _add_options(choice, state, game, add, feature):
             continue
         own = said[number - 1] - set().union(*(s for i, s in enumerate(said, 1) if i != number))
         feature("option_heard", len(own & game.heard) / max(len(own), 1))
-        for word in sorted(said[number - 1]):
-            value = zlib.crc32(word.encode())
-            feature(f"option_word_{value % WORD_FEATURES}", 1 if value >> 16 & 1 else -1)
+        _add_words(said[number - 1], feature)
+
+
+def _add_words(text, feature):
+    for word in sorted(text):
+        value = zlib.crc32(word.encode())
+        feature(f"option_word_{value % WORD_FEATURES}", 1 if value >> 16 & 1 else -1)
 
 
 class Progress:

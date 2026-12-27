@@ -120,6 +120,8 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - **Choices:** story choices, other dialogs and level-ups arrive as a list of options, with what the side sees at that
   moment. The network knows an option by its words, whether those came up in the story before (that is how a player knows a
   password), and for level-ups by the stats of the new unit.
+- **Right-click actions:** some scenarios add actions to the right-click menu, such as raising the dead from a grave. The
+  bot is offered those on the hexes at and next to its units, and knows them by their words and their price.
 - **Exploring:** for objectives like "Rescue Baran", where the place is unknown, the goal is the edge of the known map.
 - **Memory:** `wesnoth_rl/memory.py` keeps where enemies were seen last, until the side sees them again or sees them die.
 - **Leader:** with `train.py --leader-out 0.5`, a leader without the money to recruit has to leave the keep in half of the
@@ -148,7 +150,6 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
 - Later scenarios started without `--starts` lack the veterans and gold a player would bring.
 - The texts shown between scenarios are skipped, so the network never hears them. Hints in the objectives are not used.
 - `campaign.py --gui` has not been tried yet. After a victory, Wesnoth waits for a click before the next scenario.
-- Right-click menu actions that some scenarios add are not available to the program.
 - When the built-in AI is recorded, its answers to dialogs are random and are not in the recording.
 - Networks trained before December 25, 2026 pick story choices and level-ups at random until they are trained further.
 - `--seed` only fixes the random policy. Wesnoth's own dice still differ between games.

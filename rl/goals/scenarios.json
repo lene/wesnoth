@@ -45,6 +45,10 @@
     {"text": "Move Ardonna to the signpost", "type": "reach", "units": ["Ardonna"], "item": "signpost"},
     {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
   ],
+  "Secrets of the Ancients/02_Dark_Business": [
+    {"text": "Kill all the guards, and capture the guardhouse", "type": "defeat", "all_enemies": true, "label": "Guardhouse"},
+    {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
+  ],
   "Eastern_Invasion/01_Eastern_Invasion": [
     {"text": "Survive until turns run out", "type": "survive"},
     {"text": "Move any unit to the trapdoor just outside your keep \\((\\d+),(\\d+)\\)", "type": "reach", "hex_from_text": true},

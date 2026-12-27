@@ -52,7 +52,7 @@ class LearnedPolicy:
         self.random.manual_seed(self.rng.getrandbits(60))
         self.best, self.max_actions, self.record = best, max_actions_per_turn, record
         self.leader_out, self.buy_well = leader_out, buy_well
-        self.turn, self.actions, self.refused, self.last = None, 0, set(), None
+        self.turn, self.actions, self.refused, self.last, self.army = None, 0, set(), None, None
 
     @torch.inference_mode()
     def __call__(self, request, game):
@@ -60,8 +60,10 @@ class LearnedPolicy:
             return self._pick(*encode(request, game), request)[1]
         if request["turn"] != self.turn:
             self.turn, self.actions, self.refused, self.last = request["turn"], 0, set(), None
-        if self.last and game.last_result and not game.last_result["ok"]:
-            self.refused.add(self.last)
+        army = request["gold"], [(u["id"], u["x"], u["y"], u["hp"]) for u in request["units"]]
+        if self.last and game.last_result and (not game.last_result["ok"] or self.last[0] == "menu" and army == self.army):
+            self.refused.add(self.last)  # some right-click actions only show a message
+        self.army = army
         self.actions += 1
         if self.actions > self.max_actions:
             self.last = None

@@ -88,7 +88,7 @@ def play(job):
                 game.reply(action)
                 if len(record) > len(potentials):
                     potentials.append(potential)
-                    purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall"))
+                    purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall", "menu"))
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():

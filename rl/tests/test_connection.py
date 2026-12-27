@@ -64,6 +64,15 @@ class ConnectionTest(unittest.TestCase):
             self.assertTrue(game.last_result["ok"])
             self.assertEqual(obs["gold"], 40 - game.recruit_stats["Spearman"]["cost"])
 
+            self.assertEqual(sorted(m[:2] for m in obs["menu"]), [[2, 3], [2, 4], [3, 5], [4, 3], [4, 4]])
+            self.assertEqual({tuple(m[2:]) for m in obs["menu"]}, {("hire guard", "Hire a guard (5 Gold)")})
+            gold = obs["gold"]
+            game.reply(("menu", "hire guard", 4, 4))
+            obs = game.next_request()
+            self.assertTrue(game.last_result["ok"])
+            self.assertEqual((units(obs)["Guard"]["x"], units(obs)["Guard"]["y"], obs["gold"]), (4, 4, gold - 5))
+            self.assertNotIn("menu", obs)  # its condition no longer holds
+
             game.reply(("move", 3, 4, 90, 90))
             obs = game.next_request()
             self.assertFalse(game.last_result["ok"])  # refused, and the game goes on
@@ -81,6 +90,7 @@ class ConnectionTest(unittest.TestCase):
             self.assertEqual([e for e in game.errors() if "E_OFF_MAP" not in e], [])
             replay = gzip.open(game.replay, "rt").read()
             self.assertIn("[recruit]", replay)
+            self.assertIn("rl_bridge_menu", replay)
 
     def test_next_scenario_with_gold_units_and_memory(self):
         def check(game, choice):

@@ -1,7 +1,8 @@
 -- Messages go out on stdout, one "RL {json}" line each. Replies come in as a Lua table
 -- read from a named pipe; opening the pipe blocks until the policy has answered.
 --   start, map, stats, recruit   context, sent before the first obs that needs it and again when it changes
---   obs                          asks for an action, unless demo is set
+--   obs                          asks for an action, unless demo is set. `menu` has the right-click actions of the
+--                                scenario on hexes next to our units: x, y, id and text
 --   choice                       asks for the number of an option (story choice, other dialog or level-up); `state` is
 --                                what the side sees at that moment, without the possible moves and attacks
 --   died                         the side has seen an enemy die
@@ -97,8 +98,68 @@ local function prepare_state(side, without_actions)
 	return observe.state(side, sent.map, without_actions)
 end
 
+-- Right-click actions that the scenario offers: menus[i] = { id, text, show_if, filter }
+local menus = {}
+local COMMAND = "rl_bridge_menu"
+
+local function remember_menus()
+	local actions = wesnoth.wml_actions
+	local set, clear = actions.set_menu_item, actions.clear_menu_item
+	local function find(id)
+		for i, m in ipairs(menus) do if m.id == id then return i, m end end
+	end
+	actions.set_menu_item = function(cfg)
+		set(cfg)
+		local _, m = find(cfg.id)
+		if not m then
+			m = { id = cfg.id }
+			menus[#menus + 1] = m
+		end
+		-- like the engine: what is not given stays as it was, and the conditions are for later
+		if cfg.description then m.text = tostring(cfg.description):gsub("<[^>]*>", "") end
+		if cfg.use_hotkey then m.hidden = cfg.use_hotkey == "only" end
+		if cfg.synced ~= nil then m.unsynced = cfg.synced == false end -- shows something, but cannot change the game
+		local literal = wml.literal(cfg)
+		m.show_if = wml.get_child(literal, "show_if") or m.show_if
+		m.filter = wml.get_child(literal, "filter_location") or m.filter
+	end
+	actions.clear_menu_item = function(cfg)
+		clear(cfg)
+		for id in tostring(cfg.id):gmatch("[^,]+") do
+			local i = find((id:gsub("^%s+", ""):gsub("%s+$", "")))
+			if i then table.remove(menus, i) end
+		end
+	end
+end
+
+-- What a right-click on the hexes at and next to our units offers. Others are left out, because there can be hundreds.
+local function menu_choices(side)
+	local out, seen = {}, {}
+	if #menus == 0 then return nil end
+	local x1, y1 = wml.variables.x1, wml.variables.y1
+	local function look(x, y)
+		local key = x * 1000 + y
+		if seen[key] or not wesnoth.current.map:on_board(x, y) or observe.shrouded(side, x, y) then return end
+		seen[key] = true
+		wml.variables.x1, wml.variables.y1 = x, y
+		for _, m in ipairs(menus) do
+			if not m.hidden and not m.unsynced and (not m.show_if or wml.eval_conditional(wml.tovconfig(m.show_if)))
+				and (not m.filter or wesnoth.map.matches(x, y, wml.tovconfig(m.filter))) then
+				out[#out + 1] = { x, y, m.id, m.text or "" }
+			end
+		end
+	end
+	for _, u in ipairs(wesnoth.units.find_on_map { side = side }) do
+		look(u.x, u.y)
+		for _, a in ipairs { wesnoth.map.get_adjacent_hexes(u.x, u.y) } do look(a[1], a[2]) end
+	end
+	wml.variables.x1, wml.variables.y1 = x1, y1
+	return #out > 0 and out or nil
+end
+
 local function send_state(side, extra)
 	local obs = prepare_state(side)
+	obs.menu = menu_choices(side)
 	if settings.audit then obs.hidden, obs.leaked = observe.count_leaks(side, obs) end
 	for k, v in pairs(extra or {}) do obs[k] = v end
 	send(obs)
@@ -112,6 +173,9 @@ local function act(ai, a)
 	elseif kind == "recruit" then return ai.recruit(a[2], a[3], a[4])
 	elseif kind == "recall" then return ai.recall(a[2], a[3], a[4])
 	elseif kind == "stop" then return ai.stopunit_moves(a[2], a[3])
+	elseif kind == "menu" then
+		wesnoth.sync.invoke_command(COMMAND, { id = a[2], x = a[3], y = a[4] })
+		return { ok = true, status = "" }
 	end
 	error("unknown action " .. tostring(kind))
 end
@@ -210,8 +274,13 @@ end
 
 -- Runs when a game starts and when it is loaded.
 M.preload = guarded(function()
+	-- Replays contain this command, so it is needed for watching them, too.
+	wesnoth.custom_synced_commands[COMMAND] = function(cfg)
+		wesnoth.game_events.fire("menu item " .. cfg.id, cfg.x, cfg.y)
+	end
 	if settings.mode == "off" then return end
 	if settings.mode == "watch" then return M.watch() end
+	remember_menus()
 	-- Scenarios pause for effect, for example after highlighting a hex. Nobody is watching.
 	if not settings.gui then wesnoth.interface.delay = function() end end
 	for _, result in ipairs { "victory", "defeat" } do
