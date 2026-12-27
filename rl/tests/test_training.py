@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
+from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
@@ -331,13 +331,14 @@ class StartsTest(unittest.TestCase):
             save(network, Network(16, 2))
             following = ["RL_Test/rl_second"]
             for seed in range(20):  # the network knows nothing, but the enemy is weak
-                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp, False, False))
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, tmp, False, False, 0))
                 if row["result"] == "victory":
                     break
             self.assertEqual(row["result"], "victory")
             self.assertEqual(len(steps), row["decisions"])
+            self.assertGreaterEqual(row["gold"], 0)
             (start,) = find_starts(tmp, following)[following[0]]
-            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False))
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False, 0))
             self.assertIn(row["result"], ("victory", "defeat"))
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)
@@ -472,6 +473,12 @@ class CreditTest(unittest.TestCase):
         self.assertGreater(advantages[1], 0.5)
         self.assertLess(advantages[2], 0.01)
         np.testing.assert_allclose(returns, credit([0.0] * 100, [0.0] * 100, 1.0)[0], atol=1e-6)
+
+    def test_richer_victories_are_worth_more(self):
+        self.assertEqual(worth(0, 0), 1)
+        self.assertEqual([worth(gold, 0.8) for gold in (100, 250)], [1, 1])
+        self.assertLess(worth(30, 0.8), worth(80, 0.8))
+        self.assertGreaterEqual(worth(-5, 1), 0)
 
 
 if __name__ == "__main__":

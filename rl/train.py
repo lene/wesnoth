@@ -33,6 +33,7 @@ from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
+PLENTY = 100  # gold for the next scenario that makes a victory worth its full reward, see --rich
 _loaded = (None, None)  # each process keeps the network it used last
 
 
@@ -52,7 +53,7 @@ def unpack(data):
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, rich = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, purchases, seconds = [], Progress(), [], [], time.monotonic()
@@ -70,15 +71,21 @@ def play(job):
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
-                game.save_start(starts / game.key / f"{uuid.uuid4().hex}.gz")
+                row["gold"] = game.save_start(starts / game.key / f"{uuid.uuid4().hex}.gz")
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases)
+    outcome = -1.0 if row["result"] != "victory" else worth(row["gold"], rich) if rich and "gold" in row else 1.0
+    advantages, returns = credit(values, potentials, outcome, purchases)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
+
+
+def worth(gold, weight):
+    """The reward for a victory that carries this much gold into the next scenario, at most 1. Always more than a defeat."""
+    return 1 - weight * (1 - min(max(gold, 0) / PLENTY, 1))
 
 
 def credit(values, potentials, outcome, purchases=()):
@@ -214,6 +221,9 @@ def summarize(rows):
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
                                                                             "decisions")}}
+        gold = [r["gold"] for r in done if "gold" in r]
+        if gold:
+            out[scenario]["gold"] = round(sum(gold) / len(gold), 1)
     return out
 
 
@@ -253,6 +263,10 @@ def main():
     parser.add_argument("--progress-in", nargs="+", default=[], metavar="SCENARIO",
                         help="give the full reward for progress in these scenarios, whatever --progress says. For "
                              "scenarios that are never won, where the outcome alone teaches nothing")
+    parser.add_argument("--rich", type=float, default=0, metavar="WEIGHT",
+                        help="a victory without gold for the next scenario earns this much less than one with plenty (0 to 1). "
+                             "Needs --starts, where the gold is read")
+    parser.add_argument("--rich-in", nargs="+", default=[], metavar="SCENARIO", help="the scenarios where --rich counts")
     parser.add_argument("--half-precision", action="store_true", help="learn faster on some processors with bfloat16 (AMX), but far slower on AWS Graviton")
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
@@ -337,7 +351,8 @@ def main():
         share = math.ceil(args.games / len(args.scenarios))
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if carries_over(s, ease) else None, args.starts,
-                 random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
+                 random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios),
+                 args.rich if s in args.rich_in else 0)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)

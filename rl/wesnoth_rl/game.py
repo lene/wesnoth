@@ -298,7 +298,7 @@ class Game:
 
     def save_start(self, path):
         """After next_scenario(): keeps the start of the new scenario, with the gold and the units that were carried over,
-        and what has been said so far. Works until the first reply()."""
+        and what has been said so far. Works until the first reply(). Returns the gold that was carried over."""
         while self.start is None:
             if self._next_message()["t"] in ("choice", "obs", "end"):
                 raise GameError(f"{self.key}: asked for something before the start")
@@ -306,13 +306,16 @@ class Game:
         saves = [p for p in self.dir.glob("data/saves/**/*.gz") if "replay" not in p.name.lower()]
         newest = max(saves, key=lambda p: p.stat().st_mtime_ns)
         with gzip.open(newest, "rt", errors="replace") as f:
-            if f'next_scenario="{self.key.split("/")[1]}"' not in f.read():
+            text = f.read()
+            if f'next_scenario="{self.key.split("/")[1]}"' not in text:
                 raise GameError(f"{self.key}: {newest.name} is not the start of this scenario")
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _facts(path).write_text(json.dumps({"scenario": self.key, "difficulty": self.difficulty, "heard": sorted(self.heard)}))
         shutil.copy(newest, f"{path}.new")
         os.replace(f"{path}.new", path)
+        gold = re.search(r"\[carryover_sides_start\].*?\n\t\tgold=\"?(-?\d+)", text, re.S)
+        return int(gold[1]) if gold else 0
 
     def _collect_replay(self):
         """Wesnoth writes the replay shortly after the scenario ends."""
