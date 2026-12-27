@@ -68,6 +68,11 @@
     {"text": "Move any unit to the tunnel exit", "type": "reach", "hexes": [[38, 5], [36, 8], [36, 9], [36, 10], [36, 11], [36, 12]]},
     {"text": "Death of Gweddry or Dacyn", "type": "keep_alive", "units": ["Gweddry", "Dacyn"]}
   ],
+  "Eastern_Invasion/03_An_Unexpected_Appearance": [
+    {"text": "To travel northwest, defeat Mal-Skraat", "type": "defeat", "units": ["Mal-Skraat"]},
+    {"text": "To travel east, defeat Mal-Kallat", "type": "defeat", "units": ["Mal-Kallat"]},
+    {"text": "Death of Gweddry or Dacyn", "type": "keep_alive", "units": ["Gweddry", "Dacyn"]}
+  ],
   "Liberty/01_The_Raid": [
     {"text": "Defeat all of the Goblin marauders", "type": "defeat", "all_enemies": true},
     {"text": "Goblins reach the village of Dallben", "type": "block_enemies", "label": "Dallben"},
@@ -84,6 +89,12 @@
     {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
     {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]},
     {"text": "Death of Relana", "type": "keep_alive", "units": ["Relana"]}
+  ],
+  "Liberty/04_Unlawful_Orders": [
+    {"text": "Defeat the enemy general", "type": "defeat", "enemy_leaders": true},
+    {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
+    {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]},
+    {"text": "Death of Maddock", "type": "keep_alive", "units": ["Maddock"]}
   ],
   "Heir_To_The_Throne/01_The_Elves_Besieged": [
     {"text": "Move Konrad to the signpost in the northwest", "type": "reach", "units": ["Konrad"], "item": "signpost"},
