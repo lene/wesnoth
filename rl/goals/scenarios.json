@@ -41,6 +41,12 @@
     {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]},
     {"text": "Death of Minister Hylas", "type": "keep_alive", "units": ["Minister Hylas"]}
   ],
+  "The_South_Guard/03_A_Desperate_Errand": [
+    {"text": "Move Deoran to the Elvish city in the western woods", "type": "reach", "units": ["Deoran"], "item": "gohere"},
+    {"text": "Death of Deoran", "type": "keep_alive", "units": ["Deoran"]},
+    {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]},
+    {"text": "Death of Minister Hylas", "type": "keep_alive", "units": ["Minister Hylas"]}
+  ],
   "Secrets of the Ancients/01_Slipping_Away": [
     {"text": "Move Ardonna to the signpost", "type": "reach", "units": ["Ardonna"], "item": "signpost"},
     {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
@@ -68,6 +74,12 @@
     {"text": "Kill the Wesnoth army captain, Tarwen", "type": "defeat", "units": ["Tarwen"]},
     {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
     {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]}
+  ],
+  "Liberty/03_A_Strategy_of_Hope": [
+    {"text": "Defeat both enemy leaders", "type": "defeat", "enemy_leaders": true},
+    {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
+    {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]},
+    {"text": "Death of Relana", "type": "keep_alive", "units": ["Relana"]}
   ],
   "Heir_To_The_Throne/01_The_Elves_Besieged": [
     {"text": "Move Konrad to the signpost in the northwest", "type": "reach", "units": ["Konrad"], "item": "signpost"},
