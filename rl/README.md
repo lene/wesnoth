@@ -89,17 +89,21 @@ permissions it needs.
 
 ### Training on AWS
 
-`aws/infrastructure.yaml` (its parameter MachineType chooses between 16 and 32 cores) is a CloudFormation template for region eu-west-3. It creates a bucket for the progress and an
+`aws/infrastructure.yaml` is a CloudFormation template for region eu-west-3. It creates a bucket for the progress and an
 Auto Scaling group that replaces the machine when AWS takes it back. Then:
 
     aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120
     aws/group.py start better --network out/better/latest.pt -- --progress 0 ...  # goes on from a network made here
     aws/group.py start both --network ... --starts starts.tar -- --starts out/both/starts ...  # with later scenarios
+    aws/group.py start big --machine c8g.8xlarge -- ...  # 32 cores instead of 16
     aws/group.py status --log 2000
     aws/group.py fetch out/tiny
     aws/group.py stop
 
-Limits on the cost: at most one machine, spot only, at most $0.20 per hour, and AWS stops the group two days after the
+`--machine` can be any type in the parameter `MachineTypes` of the stack. It goes through a small function in the stack that
+changes nothing but the type, because AWS permissions could not keep the price limit otherwise.
+
+Limits on the cost, whatever the type: at most one machine, spot only, at most $0.20 per hour, and AWS stops the group two days after the
 start at the latest. `aws/worker.py`, which runs on the machine, stops the group earlier when training is finished, after
 three starts in a row without a finished round, and when no end date is set.
 

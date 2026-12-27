@@ -2,6 +2,7 @@
 """Start, watch and stop training on AWS. Set up aws/infrastructure.yaml first.
 
   aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120     ends after two days at the latest
+  aws/group.py start big --machine c8g.8xlarge -- ...                     32 cores instead of 16
   aws/group.py status
   aws/group.py fetch out/tiny
   aws/group.py stop
@@ -63,6 +64,23 @@ def ends():
     return next((a["StartTime"] for a in actions["ScheduledUpdateGroupActions"] if a["ScheduledActionName"] == "end"), None)
 
 
+def machine_types(info):
+    return [o["InstanceType"] for o in info["MixedInstancesPolicy"]["LaunchTemplate"]["Overrides"]]
+
+
+def choose_machine(bucket, wanted, seconds=90):
+    """Asks the function ChooseMachine in infrastructure.yaml for another machine type and waits until it is set."""
+    if machine_types(group()) == [wanted]:
+        return
+    write(bucket, f"machine-type/{wanted}", b"")
+    tries = time.monotonic() + seconds
+    while machine_types(group()) != [wanted]:
+        if time.monotonic() > tries:
+            raise SystemExit(f"the machine type is still {machine_types(group())}, not starting. Is {wanted} in MachineTypes of "
+                             "the stack? The log group /aws/lambda/wesnoth-ai-choose-machine says more")
+        time.sleep(3)
+
+
 def start(args):
     info = group()
     if info["DesiredCapacity"]:
@@ -70,6 +88,7 @@ def start(args):
     if not 0 < args.hours <= MAX_HOURS:
         raise SystemExit(f"--hours must be at most {MAX_HOURS}")
     bucket = bucket_of(info)
+    choose_machine(bucket, args.machine)
     end = (datetime.now(timezone.utc) + timedelta(hours=args.hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     # The end date first: without it, no machine may start.
     aws("autoscaling", "put-scheduled-update-group-action", "--auto-scaling-group-name", GROUP,
@@ -91,7 +110,7 @@ def start(args):
 def status(args):
     info = group()
     bucket = bucket_of(info)
-    print("machines wanted:", info["DesiredCapacity"], "of at most", info["MaxSize"], "| end date:", ends())
+    print("machines wanted:", info["DesiredCapacity"], "of at most", info["MaxSize"], "| type:", *machine_types(info), "| end date:", ends())
     for i in info["Instances"]:
         print(" ", i["InstanceId"], i["InstanceType"], i["AvailabilityZone"], i["LifecycleState"])
     for a in aws("autoscaling", "describe-scaling-activities", "--auto-scaling-group-name", GROUP,
@@ -132,6 +151,8 @@ def main():
     p = commands.add_parser("start")
     p.add_argument("name")
     p.add_argument("--hours", type=float, default=MAX_HOURS, help="AWS stops the group after this time")
+    p.add_argument("--machine", default="c7g.4xlarge", help="one of MachineTypes in infrastructure.yaml: 2xlarge has 8 cores, "
+                                                            "4xlarge 16, 8xlarge 32. Training uses as many as there are")
     p.add_argument("--branch", default="claude/project-thread-isbexi")
     p.add_argument("--network", type=Path, help="begin with this file, made by train.py --start ... --rounds 0")
     p.add_argument("--starts", type=Path, help="begin with these starts of later scenarios: a .tar file with a directory "
