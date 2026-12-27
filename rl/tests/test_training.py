@@ -114,7 +114,8 @@ class ErrandTest(unittest.TestCase):
     def test_which_easier_starts_keep_the_units_of_an_earlier_win(self):
         self.assertTrue(carries_over("Eastern_Invasion/02_The_Escape_Tunnel@3", 50))
         self.assertTrue(carries_over("Two_Brothers/02_The_Chase", 50))
-        self.assertFalse(carries_over("The_South_Guard/02_Proven_by_the_Sword", 50))
+        self.assertTrue(carries_over("The_South_Guard/02_Proven_by_the_Sword", 50))  # fewer enemies
+        self.assertFalse(carries_over("Secrets of the Ancients/01_Slipping_Away", 50))  # moves the whole side
         self.assertTrue(carries_over("Liberty/02_Civil_Disobedience", 0))
 
     def test_the_next_objective_is_not_a_step_back(self):

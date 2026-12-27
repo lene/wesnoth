@@ -55,6 +55,10 @@
     {"text": "Kill all the guards, and capture the guardhouse", "type": "defeat", "all_enemies": true, "label": "Guardhouse"},
     {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
   ],
+  "Secrets of the Ancients/03_Bandits": [
+    {"text": "Defeat the enemy leader", "type": "defeat", "enemy_leaders": true},
+    {"text": "Death of Ardonna", "type": "keep_alive", "units": ["Ardonna"]}
+  ],
   "Eastern_Invasion/01_Eastern_Invasion": [
     {"text": "Survive until turns run out", "type": "survive"},
     {"text": "Move any unit to the trapdoor just outside your keep \\((\\d+),(\\d+)\\)", "type": "reach", "hex_from_text": true},
