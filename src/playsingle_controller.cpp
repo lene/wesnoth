@@ -56,6 +56,7 @@
 #include "wesnothd_connection_error.hpp"
 #include "whiteboard/manager.hpp"
 
+#include <cstdlib>
 #include <boost/dynamic_bitset.hpp>
 
 static lg::log_domain log_aitesting("ai/testing");
@@ -803,7 +804,8 @@ void playsingle_controller::enable_replay(bool is_unit_test)
 		std::bind(&playsingle_controller::on_replay_end, this, is_unit_test)
 	);
 
-	if(is_unit_test) {
+	// Set by rl/play.py --watch, so that nobody has to press the play button for each of many replays.
+	if(is_unit_test || std::getenv("WESNOTH_AUTOPLAY_REPLAY")) {
 		replay_controller_->play_replay();
 	}
 }

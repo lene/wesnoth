@@ -71,8 +71,7 @@ class ConnectionTest(unittest.TestCase):
             odds = []
             advancement = finish(game, obs, odds)
             for hp, foe_hp, (suggested, *weapons) in odds:
-                self.assertIn(suggested, (1, 2))
-                self.assertEqual(len(weapons), 2)
+                self.assertIn(suggested, range(1, len(weapons) + 1))  # after a level-up it can have another number of weapons
                 for kill, death, dealt, taken in weapons:
                     self.assertTrue(0 <= kill <= 1 and 0 <= death <= 1 and 0 < dealt <= foe_hp and 0 <= taken <= hp)
             self.assertTrue(odds)
@@ -82,6 +81,50 @@ class ConnectionTest(unittest.TestCase):
             self.assertEqual([e for e in game.errors() if "E_OFF_MAP" not in e], [])
             replay = gzip.open(game.replay, "rt").read()
             self.assertIn("[recruit]", replay)
+
+    def test_next_scenario_with_gold_units_and_memory(self):
+        def check(game, choice):
+            self.assertEqual((choice["t"], choice["options"][1]), ("choice", "Swordfish!"))
+            self.assertIn("swordfish", game.heard)
+            self.assertNotIn("trout", game.heard)
+            game.reply(2)
+            obs = game.next_request()
+            recall = {u["id"]: u for u in obs["recall"]}
+            self.assertEqual(sorted(recall), ["Healer", "Veteran"])
+            self.assertEqual(recall["Veteran"]["level"], 2)
+            self.assertGreater(obs["gold"], 12)  # 10 is what the scenario gives when nothing is carried over
+            goal = obs["goals"][0]
+            self.assertEqual(goal["type"], "explore")
+            for x, y in goal["hexes"]:
+                self.assertEqual(game.map["terrain"][y - 1][x - 1], "")
+            self.assertTrue(goal["hexes"])
+            game.reply(("recall", "Veteran", 3, 5))
+            after = game.next_request()
+            self.assertTrue(game.last_result["ok"])
+            self.assertIn("Veteran", units(after))
+            self.assertEqual([u["id"] for u in after["recall"]], ["Healer"])
+            self.assertEqual(after["gold"], obs["gold"] - recall["Veteran"]["cost"])
+            return obs["gold"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            start = Path(tmp) / "start.gz"
+            with Game(*TEST) as game:
+                game.next_request()
+                game.reply(2)
+                finish(game, game.next_request())
+                self.assertEqual(game.result["result"], "victory")
+                self.assertTrue(game.next_scenario())
+                game.save_start(start)
+                gold = check(game, game.next_request())
+                self.assertEqual(game.key, "RL_Test/rl_second")
+            for _ in range(2):  # a start can be used many times
+                with Game("RL_Test", "rl_second", start=start) as game:
+                    self.assertEqual(check(game, game.next_request()), gold)
+            with Game("RL_Test", "rl_test", difficulty=1) as game:
+                game.next_request()
+                self.assertEqual(game.start["difficulty"], "NORMAL")
+            with self.assertRaises(ValueError):
+                Game("RL_Test", "rl_tiny", start=start)
 
     def test_record_mode(self):
         messages = []

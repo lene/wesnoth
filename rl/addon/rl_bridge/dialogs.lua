@@ -1,5 +1,6 @@
 -- Turns every dialog that asks the player something into a plain list of options.
 -- decide(choice) gets { kind, title, message, options } and returns the number of an option.
+-- heard(title, message) gets the messages of the story that leave nothing to choose.
 local M = {}
 
 local function plain(text)
@@ -99,7 +100,7 @@ local function show_dialog(decide, cfg, preshow, postshow)
 	return result
 end
 
-function M.hook(decide, guarded, gui_mode)
+function M.hook(decide, guarded, gui_mode, heard)
 	local narration, prompt = gui.show_narration, gui.show_prompt
 
 	gui.show_narration = guarded(function(msg, options, input)
@@ -111,6 +112,7 @@ function M.hook(decide, guarded, gui_mode)
 			return decide { kind = "story", title = plain(msg.title), message = plain(msg.message), options = labels },
 				input and input.text or ""
 		end
+		heard(plain(msg.title), plain(msg.message))
 		if gui_mode then return narration(msg, options, input) end
 		return 0, input and input.text or ""
 	end)
@@ -131,7 +133,10 @@ function M.hook(decide, guarded, gui_mode)
 
 	gui.show_dialog = guarded(function(cfg, preshow, postshow) return show_dialog(decide, cfg, preshow, postshow) end)
 
-	if not gui_mode then -- these only show something, and would wait forever for a click
+	if not gui_mode then
+		-- Games start with --campaign-skip-story, which also skips the messages of the first event. We want to hear them.
+		wesnoth.interface.is_skipping_messages = function() return false end
+		-- these only show something, and would wait forever for a click
 		for _, name in ipairs { "show_help", "show_popup", "show_story", "show_inspector", "show_lua_console" } do
 			gui[name] = function() end
 		end

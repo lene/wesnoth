@@ -120,6 +120,8 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("recordings", type=Path)
     parser.add_argument("--positions", type=int, default=400_000, help="stop after learning from this many in total")
+    parser.add_argument("--start", type=Path, help="begin with this network. Also give recordings of its own games in the "
+                        "scenarios it should not forget")
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
     parser.add_argument("--rate", type=float, default=1e-3, help="highest learning rate")
@@ -138,7 +140,7 @@ def main():
         network, data = load(latest)
         done = data["positions"]
     else:
-        network = Network(args.channels, args.blocks)
+        network = load(args.start)[0] if args.start else Network(args.channels, args.blocks)
     network.half_precision = True
     optimizer = torch.optim.AdamW(network.parameters(), lr=args.rate, weight_decay=1e-4)
     if data and "optimizer" in data:

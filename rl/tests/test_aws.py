@@ -2,14 +2,18 @@
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import textwrap
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
+from moto import mock_aws
 from moto.server import ThreadedMotoServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "aws"))
@@ -78,6 +82,20 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((self.wanted(), self.rounds("t1")), (0, [1, 2]))
         self.clear_disk("t1")
 
+    def test_starts_of_later_scenarios_survive(self):
+        directory = self.worker.REPOSITORY / "rl" / "out" / "t4"
+        kept = directory / "starts" / "RL_Test" / "rl_second" / "a.gz"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"a save")
+        Path(f"{kept}.json").write_text("{}")
+        self.start("t4", ["--rounds", "0", *FAST])
+        self.run_worker()
+        self.clear_disk("t4")
+        self.start("t4", ["--rounds", "0", *FAST])
+        self.run_worker()
+        self.assertEqual((kept.read_bytes(), Path(f"{kept}.json").read_text()), (b"a save", "{}"))
+        self.clear_disk("t4")
+
     def test_gives_up_after_three_failed_starts(self):
         self.start("t2", ["--no-such-option"])
         self.run_worker()
@@ -89,6 +107,43 @@ class WorkerTest(unittest.TestCase):
         self.run_worker()
         self.assertEqual(self.wanted(), 0)
         self.assertNotIn("Contents", self.s3.list_objects_v2(Bucket="test-bucket", Prefix="runs/t3/"))
+
+
+
+class ChooseMachineTest(unittest.TestCase):
+    """The function in infrastructure.yaml, on a group like the one in there."""
+
+    def test_changes_the_type_and_nothing_else(self):
+        text = (Path(__file__).resolve().parent.parent / "aws" / "infrastructure.yaml").read_text()
+        code = textwrap.dedent(re.search(r"ZipFile: \|\n((?: {10}.*\n|\n)+)", text)[1])
+        with mock_aws(), unittest.mock.patch.dict(os.environ, GROUP="wesnoth-ai", ALLOWED="c7g.4xlarge,c8g.8xlarge",
+                                                  AWS_DEFAULT_REGION="eu-west-3", AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x"):
+            os.environ.pop("AWS_ENDPOINT_URL", None)
+            boto3.client("ec2").create_launch_template(LaunchTemplateName="template", LaunchTemplateData={
+                "ImageId": "ami-12345678", "InstanceType": "c7g.4xlarge"})
+            scaling = boto3.client("autoscaling")
+            scaling.create_auto_scaling_group(
+                AutoScalingGroupName="wesnoth-ai", MinSize=0, MaxSize=1, DesiredCapacity=1, AvailabilityZones=["eu-west-3a"],
+                MixedInstancesPolicy={
+                    "LaunchTemplate": {"LaunchTemplateSpecification": {"LaunchTemplateName": "template", "Version": "1"},
+                                       "Overrides": [{"InstanceType": "c7g.4xlarge"}]},
+                    "InstancesDistribution": {"OnDemandBaseCapacity": 0, "OnDemandPercentageAboveBaseCapacity": 0,
+                                              "SpotAllocationStrategy": "price-capacity-optimized", "SpotMaxPrice": "0.20"}})
+
+            def look():
+                group = scaling.describe_auto_scaling_groups()["AutoScalingGroups"][0]
+                policy = group["MixedInstancesPolicy"]
+                return ([o["InstanceType"] for o in policy["LaunchTemplate"].pop("Overrides")], policy["InstancesDistribution"],
+                        policy["LaunchTemplate"]["LaunchTemplateSpecification"]["Version"], group["MaxSize"],
+                        group["DesiredCapacity"], [i["InstanceId"] for i in group["Instances"]])
+
+            function = {}
+            exec(code, function)
+            before = look()
+            for wanted, expected in (("p5.48xlarge", "c7g.4xlarge"), ("", "c7g.4xlarge"), ("c8g.8xlarge", "c8g.8xlarge")):
+                function["handler"]({"Records": [{"s3": {"object": {"key": f"machine-type/{wanted}"}}}]}, None)
+                self.assertEqual(look(), ([expected], *before[1:]))
+        self.assertEqual(before[1]["SpotMaxPrice"], "0.20")
 
 
 if __name__ == "__main__":
