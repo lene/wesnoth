@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
+from train import (DISCOUNT, advance, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.game import difficulty_of  # noqa: E402
@@ -485,6 +485,14 @@ class CreditTest(unittest.TestCase):
     def test_a_start_from_a_lower_difficulty(self):
         self.assertTrue(below(1, 2))
         self.assertFalse(below(2, 2) or below(None, 2) or below(1, None))
+
+    def test_games_at_a_level_add_up_over_rounds(self):
+        rows = [{"scenario": "a", "ease": ease, "result": "victory"} for ease in (55, 55, 55, 55, 55, 80, 0)]
+        waiting = {}
+        self.assertEqual(advance({"a": 55}, waiting, rows), {"a": 55})
+        self.assertEqual(len(waiting["a"]), 5)
+        self.assertEqual(advance({"a": 55}, waiting, rows), {"a": 40})
+        self.assertEqual(waiting, {})
 
 
 if __name__ == "__main__":

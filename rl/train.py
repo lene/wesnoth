@@ -33,6 +33,7 @@ from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
+ENOUGH = 8  # games at the current level before it can change, see --easier
 PLENTY = 100  # gold for the next scenario that makes a victory worth its full reward, see --rich
 _loaded = (None, None)  # each process keeps the network it used last
 
@@ -210,10 +211,23 @@ def wins_at(level, rows):
 def next_level(level, rows):
     """Closer to the real start when the bot wins often enough from the current level, back when it hardly ever does."""
     here = wins_at(level, rows)
-    if not level or len(here) < 8:
+    if not level or len(here) < ENOUGH:
         return level
     wins = sum(here) / len(here)
     return max(level - 15, 0) if wins >= 0.75 else max(level - 5, 0) if wins >= 0.5 else min(level + 3, 100) if wins <= 0.1 else level
+
+
+def advance(levels, waiting, rows):
+    """The levels for the next round. A scenario with few games at its level in one round collects them over several
+    rounds, in `waiting`."""
+    after = {}
+    for scenario, level in levels.items():
+        here = waiting.pop(scenario, []) + [{"ease": r["ease"], "result": r["result"]} for r in rows
+                                            if r["scenario"] == scenario and r["ease"] == level and r["result"] != "failed"]
+        after[scenario] = next_level(level, here)
+        if level and len(here) < ENOUGH:
+            waiting[scenario] = here
+    return after
 
 
 def summarize(rows):
@@ -323,11 +337,13 @@ def main():
     args.directory.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
     done, decisions = 0, 0
+    waiting = {}
     levels = {s: 100 for s in args.scenarios if args.easier is not None and s in (args.easier or EASIER)}
     if latest.exists():
         network, data = load(latest, device)
         done, decisions = data["round"], data["decisions"]
         levels = {s: data.get("levels", {}).get(s, level) for s, level in levels.items()}
+        waiting = data.get("waiting", {})
     else:
         network = Network(args.channels, args.blocks).to(device)
         if args.start:
@@ -376,8 +392,8 @@ def main():
                                                   for won in [wins_at(level, [r for r, _ in results if r["scenario"] == s])]}} if levels else {}),
                **({"starts": {s: len(paths) for s, paths in carried.items()}} if args.starts else {})}
         drop_old_starts(args.starts, args.scenarios)
-        levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
-        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels)
+        levels = advance(levels, waiting, [r for r, _ in results])
+        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, waiting=waiting)
         if number % args.keep_every == 0:
             save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
         with open(args.directory / "log.jsonl", "a") as f:
