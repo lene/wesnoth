@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, Learners, PORTIONS, advance, below, credit, drop_old_starts, find_starts, learn,  # noqa: E402
+from train import (DISCOUNT, Learners, PORTIONS, advance, below, credit, drop_old_starts, find_starts, gradient, learn,  # noqa: E402
                    longest_first, next_level, pack, play, size_of, start_worker, starts, unpack)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.game import difficulty_of  # noqa: E402
@@ -336,6 +336,24 @@ class LearnTest(unittest.TestCase):
     def test_long_games_are_played_first(self):
         jobs = [("", 0, s) for s in ("short", "long", "new", "short")]
         self.assertEqual([j[2] for j in longest_first(jobs, {"short": 1, "long": 9})], ["new", "long", "short", "short"])
+
+    def test_compares_only_the_actions_that_were_allowed(self):
+        network, record = positions("RL_Test/rl_tiny", 20)
+        args = Namespace(clip=0.2, value_weight=0, entropy=0, teach=0)
+        steps = []
+        for request, position, *_ in record:
+            actions, again = [("move", i) for i in range(len(position.kinds))], []
+            LearnedPolicy(network, seed=1, record=again)._pick(position, actions, request, {actions[0]})
+            (_, _, index, before, _, ruled_out), = again
+            self.assertEqual(ruled_out, ([0], []) if len(actions) > 1 else ())
+            # Only one action was left: whatever the result says, there is nothing to learn from it.
+            everything_else = [i for i in range(len(actions)) if i != index]
+            steps.append(((pack(position), index, before, -1.0, 0.0, ruled_out), (pack(position), index, 0.0, -1.0, 0.0, (everything_else, []))))
+        found, numbers = gradient(network, [s for s, _ in steps], args)
+        self.assertAlmostEqual(numbers["drift"], 0, delta=1e-3)
+        self.assertGreater(found.abs().max(), 1e-3)
+        found, _ = gradient(network, [s for _, s in steps], args)
+        self.assertLess(found.abs().max(), 1e-3)
 
     def test_moves_away_from_what_was_ruled_out(self):
         old, record = positions("RL_Test/rl_tiny", 20)

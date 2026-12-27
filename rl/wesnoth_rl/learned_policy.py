@@ -37,12 +37,11 @@ def wasteful(request, game):
 class LearnedPolicy:
     """`best`: always take the action the network likes most, instead of drawing by probability.
     `record`: if given a list, every decision is appended as (request, position, index of the action, log-probability,
-    value, indices of the purchases that were ruled out and of the others, if there are both). Not the moves of the leader: a
-    lesson to stay at home would also keep him there in scenarios where he has to go somewhere.
+    value, indices of the actions that were ruled out and of the purchases that were not, if anything was ruled out).
     `leader_out`: a leader who cannot recruit has to leave the keep.
     `buy_well`: no wasteful purchases, and the leader stays until the money is spent.
-    Both only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
-    pick with what the network would have done."""
+    The probability recorded is the one among the actions that are left. Learning has to compare with the same
+    actions: if it counted the others too, every lost game would make them more likely, although nobody tried them."""
 
     def __init__(self, network, seed=None, best=False, max_actions_per_turn=100, record=None, leader_out=False,
                  buy_well=False):
@@ -80,8 +79,8 @@ class LearnedPolicy:
         else:
             index = int(torch.multinomial(liked.exp(), 1, generator=self.random))
         if self.record is not None:
-            bad, good = ([i for i, a in enumerate(actions) if a[0] in ("recruit", "recall") and bool(allowed[i]) == ok]
-                         for ok in (False, True))
-            self.record.append((request, position, index, float(logp[index]), float(value),
-                                (bad, good) if bad and good else ()))
+            ruled_out = torch.nonzero(~allowed).flatten().tolist() if allowed.any() else []
+            purchases = [i for i, a in enumerate(actions) if a[0] in ("recruit", "recall") and allowed[i]]
+            self.record.append((request, position, index, float(liked[index]), float(value),
+                                (ruled_out, purchases) if ruled_out else ()))
         return actions[index]

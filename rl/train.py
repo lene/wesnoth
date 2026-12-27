@@ -129,18 +129,26 @@ def gradient(network, steps, args):
         for i in range(1, 5))
     logp, value = network(batch)
     counts = torch.bincount(batch["owner"], minlength=len(steps))
-    now = logp[torch.cumsum(counts, 0) - counts + chosen]
+    first = torch.cumsum(counts, 0) - counts
+    allowed = torch.ones_like(logp)
+    for f, s in zip(first.tolist(), steps):
+        if len(s) > 5 and s[5]:
+            allowed[[f + i for i in s[5][0]]] = 0
+    # Among the actions that no rule like --buy-well had ruled out, see LearnedPolicy.
+    left = torch.zeros(len(steps), device=device).index_add(0, batch["owner"], logp.exp() * allowed).clamp(min=1e-30)
+    now = logp[first + chosen] - left.log()
     ratio = torch.exp(now - before)
     gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).sum()
     error = torch.nn.functional.mse_loss(value, target, reduction="sum")
     entropy = -(logp.exp() * logp).sum()
     lesson = 0
     if args.teach:
-        # Where a rule like --buy-well ruled out some purchases: the share they have among all purchases. Only the share,
-        # because pushing down their probability itself would push up everything else, such as leaving the keep.
-        for first, s in zip((torch.cumsum(counts, 0) - counts).tolist(), steps):
-            if s[5]:
-                bad, good = (logp[[first + i for i in part]].logsumexp(0) for part in s[5])
+        # Where a rule like --buy-well ruled something out, although there was something to buy: how much the network
+        # prefers that to buying. Only this share counts, because pushing down the probability of the one itself would push
+        # up everything else too.
+        for f, s in zip(first.tolist(), steps):
+            if s[5] and s[5][1]:
+                bad, good = (logp[[f + i for i in part]].logsumexp(0) for part in s[5])
                 lesson = lesson + torch.logaddexp(bad, good) - good
     (-gain + args.value_weight * error - args.entropy * entropy + args.teach * lesson).backward()
     found = torch.cat([p.grad.flatten() for p in network.parameters()])
@@ -411,7 +419,7 @@ def main():
                         help="also keep average.pt, a running average of the networks after each round, in which the newest "
                              "counts SHARE. Practice goes on with the newest, tests are better with the average")
     parser.add_argument("--teach", type=float, default=0, metavar="WEIGHT",
-                        help="besides learning from wins and defeats, move away from the purchases that --buy-well ruled out. "
+                        help="besides learning from wins and defeats, move away from what --buy-well ruled out and towards buying something else. "
                              "A win gives credit to every purchase of the game, so by itself it hardly shows which were good")
     parser.add_argument("--buy-well-in", nargs="+", metavar="SCENARIO", help="only in these scenarios; default: all")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
