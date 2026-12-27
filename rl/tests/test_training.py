@@ -11,9 +11,10 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
+from train import (DISCOUNT, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker, worth,  # noqa: E402
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
+from wesnoth_rl.game import difficulty_of  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
@@ -340,6 +341,7 @@ class StartsTest(unittest.TestCase):
             (start,) = find_starts(tmp, following)[following[0]]
             row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, tmp, False, False, 0))
             self.assertIn(row["result"], ("victory", "defeat"))
+            self.assertIsNone(difficulty_of(start))
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)
 
@@ -479,6 +481,10 @@ class CreditTest(unittest.TestCase):
         self.assertEqual([worth(gold, 0.8) for gold in (100, 250)], [1, 1])
         self.assertLess(worth(30, 0.8), worth(80, 0.8))
         self.assertGreaterEqual(worth(-5, 1), 0)
+
+    def test_a_start_from_a_lower_difficulty(self):
+        self.assertTrue(below(1, 2))
+        self.assertFalse(below(2, 2) or below(None, 2) or below(1, None))
 
 
 if __name__ == "__main__":

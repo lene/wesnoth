@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from wesnoth_rl import Game, GameError
-from wesnoth_rl.game import EASIER
+from wesnoth_rl.game import EASIER, difficulty_of
 from wesnoth_rl.encode import Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.network import Network, collate, load, save
@@ -61,6 +61,7 @@ def play(job):
     row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     try:
         with Game(*scenario.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
+            row["lower_difficulty"] = below(game.difficulty, difficulty)
             while (request := game.next_request()) is not None:
                 potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
                 action = policy(request, game)
@@ -166,6 +167,11 @@ def learn(network, optimizer, steps, args, pool=None):
     return {k: round(v / seen, 4) for k, v in totals.items()}
 
 
+def below(own, wanted):
+    """Whether a start comes from a game on a lower difficulty than the one to learn."""
+    return own is not None and wanted is not None and own < wanted
+
+
 def carries_over(scenario, ease):
     """Whether a game can begin with the units of an earlier win, and can hand on its own. Most easier starts change
     where the units are or when the scenario begins, which does not go together; more turns and
@@ -213,10 +219,10 @@ def next_level(level, rows):
 def summarize(rows):
     out = {}
     def kind(r):
-        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"]
-    for scenario, easier, out_there, buy_well in sorted({kind(r) for r in rows}):
-        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well) and r["result"] != "failed"]
-        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "")
+        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"], r.get("lower_difficulty", False)
+    for scenario, easier, out_there, buy_well, lower in sorted({kind(r) for r in rows}):
+        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well, lower) and r["result"] != "failed"]
+        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "") + (" (lower difficulty)" if lower else "")
         n = max(len(done), 1)
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
@@ -308,7 +314,7 @@ def main():
     if args.evaluate:
         path = str(args.generation or latest)
         jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if s in EASIER else 0,
-                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0) for n in range(args.evaluate) for s in args.scenarios]
+                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0, 0) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -349,11 +355,15 @@ def main():
         carried = find_starts(args.starts, args.scenarios)
         started = time.monotonic()
         share = math.ceil(args.games / len(args.scenarios))
+        plan = [(s, ease, start_of(s, random) if carries_over(s, ease) else None)
+                for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
+        # A start from a lower difficulty is easy enough as it is.
+        plan = [(s, 0 if start and below(difficulty_of(start), args.difficulty) else ease, start) for s, ease, start in plan]
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
-                 start_of(s, random) if carries_over(s, ease) else None, args.starts,
+                 start, args.starts,
                  random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios),
                  args.rich if s in args.rich_in else 0)
-                for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
+                for s, ease, start in plan]
         random.shuffle(jobs)
         results = play_many(pool, jobs)
         played = time.monotonic()

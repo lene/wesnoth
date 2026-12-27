@@ -115,6 +115,11 @@ def _facts(start):
     return Path(f"{start}.json")
 
 
+def difficulty_of(start):
+    """The difficulty of the game that made this start."""
+    return json.loads(_facts(start).read_text())["difficulty"]
+
+
 def watch_replay(path, story=False, linger=5):
     """Plays a saved replay in the normal game. Returns `linger` seconds after it is over, or when the window is closed.
 

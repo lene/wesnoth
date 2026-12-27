@@ -62,6 +62,7 @@ To start from a copy of the built-in AI instead of from nothing:
 
 With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, have more turns or a poorer enemy. The start moves back to the real one as
 the bot wins more. `log.jsonl` shows these games separately, and one game in eight always uses the real start.
+Starts from wins on a lower difficulty than `--difficulty` are never made easier, and the log counts them separately.
 
 ### Whole campaigns
 
