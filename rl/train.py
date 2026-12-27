@@ -266,6 +266,7 @@ def main():
                         help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
                              "recruits only one type, and its leader stays while there is money to recruit, so that it "
                              "learns what other purchases are good for")
+    parser.add_argument("--buy-well-in", nargs="+", metavar="SCENARIO", help="only in these scenarios; default: all")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")
@@ -329,7 +330,7 @@ def main():
         share = math.ceil(args.games / len(args.scenarios))
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if carries_over(s, ease) else None, args.starts,
-                 random.random() < args.leader_out, random.random() < args.buy_well)
+                 random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share, random)]
         random.shuffle(jobs)
         results = play_many(pool, jobs)
