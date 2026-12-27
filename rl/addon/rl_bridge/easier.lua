@@ -94,7 +94,13 @@ local function poorer(rule, ease)
 	side.base_income = math.floor(side.base_income * part + 0.5)
 end
 
-local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer, weaker = weaker, fewer = fewer, longer_and_fewer = longer_and_fewer,
+-- More gold for the player, against the full enemy army.
+local function richer(rule, ease)
+	local side = wesnoth.sides[rule.side]
+	side.gold = side.gold + math.floor(rule.more * ease / 100 + 0.5)
+end
+
+local kinds = { shorter = shorter, longer = longer, closer = closer, poorer = poorer, richer = richer, weaker = weaker, fewer = fewer, longer_and_fewer = longer_and_fewer,
 	closer_and_fewer = closer_and_fewer }
 
 function M.apply(rule, ease)

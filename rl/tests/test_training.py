@@ -448,6 +448,15 @@ class EasierTest(unittest.TestCase):
                 game.reply(1)
                 self.assertEqual(game.next_request()["max_turns"], turns)
 
+    def test_more_gold(self):
+        gold = []
+        for ease in (0, 50, 100):
+            with Game("Two_Brothers", "02_The_Chase", ease=ease) as game:
+                while (request := game.next_request())["t"] == "choice":
+                    game.reply(1)
+                gold.append(request["gold"])
+        self.assertEqual([g - gold[0] for g in gold], [0, 50, 100])
+
     def test_levels(self):
         def rows(level, won, lost):
             return [{"ease": level, "result": r} for r in ["victory"] * won + ["defeat"] * lost]
