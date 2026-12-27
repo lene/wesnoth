@@ -11,8 +11,8 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, advance, below, credit, drop_old_starts, find_starts, learn, next_level, pack, play, start_worker,  # noqa: E402
-                   starts)  # noqa: E402
+from train import (DISCOUNT, Learners, PORTIONS, advance, below, credit, drop_old_starts, find_starts, learn,  # noqa: E402
+                   longest_first, next_level, pack, play, size_of, start_worker, starts, unpack)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.game import difficulty_of  # noqa: E402
 from wesnoth_rl.prospects import CARRIED, LATER, Prospects, reward, success  # noqa: E402
@@ -310,24 +310,36 @@ class LeaderTest(unittest.TestCase):
 class LearnTest(unittest.TestCase):
     def test_several_processes_learn_the_same_as_one(self):
         old, record = positions("RL_Test/rl_tiny", 40)
-        args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=2, batch=16, workers=3, teach=0)
+        args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=3, batch=16, teach=0)
         steps = [(pack(r[1]), r[2], r[3], i % 5 - 2.0, i % 3 - 1.0) for i, r in enumerate(record)]
         results = []
         with ProcessPoolExecutor(3, initializer=start_worker) as pool:
-            for used in (None, pool):
+            learners = Learners(pool, tries=1)
+            for used in (None, learners):
                 network = Network(**old.config)
                 network.load_state_dict(old.state_dict())
                 random.seed(1)
                 numbers = learn(network, torch.optim.SGD(network.parameters(), 0.1), steps, args, used)
                 results.append((numbers, torch.nn.utils.parameters_to_vector(network.parameters())))
+        self.assertIn(learners.portion, PORTIONS)  # 9 steps are enough to try all of them
         for name in ("value_error", "entropy", "drift"):
             self.assertAlmostEqual(results[0][0][name], results[1][0][name], delta=1e-3)
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
         self.assertGreater((results[0][1] - torch.nn.utils.parameters_to_vector(old.parameters())).abs().max(), 1e-3)
 
+    def test_the_size_of_a_position_is_known_without_unpacking_it(self):
+        _, record = positions("RL_Test/rl_tiny", 1)
+        position = record[0][1]
+        self.assertEqual(size_of(pack(position)), (position.planes[PLANE["on_board"]].sum(), len(position.kinds)))
+        self.assertTrue(np.array_equal(unpack(pack(position)).planes, position.planes))
+
+    def test_long_games_are_played_first(self):
+        jobs = [("", 0, s) for s in ("short", "long", "new", "short")]
+        self.assertEqual([j[2] for j in longest_first(jobs, {"short": 1, "long": 9})], ["new", "long", "short", "short"])
+
     def test_moves_away_from_what_was_ruled_out(self):
         old, record = positions("RL_Test/rl_tiny", 20)
-        args = Namespace(clip=0.2, value_weight=0, entropy=0, passes=3, batch=20, workers=1, teach=1)
+        args = Namespace(clip=0.2, value_weight=0, entropy=0, passes=3, batch=20, teach=1)
         # Nothing to learn from the result: every decision was as good as expected.
         steps = [(pack(r[1]), r[2], r[3], 0.0, 0.0, ([0], [1])) for r in record]
 

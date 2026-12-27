@@ -8,6 +8,11 @@ Parameters:
     Type: String
     Default: wesnoth-ai
     Description: Existing IAM user that starts and stops training. It gets the permissions in UserPermissions below.
+  MachineType:
+    Type: String
+    Default: c7g.4xlarge
+    AllowedValues: [c7g.4xlarge, c7g.8xlarge, c8g.8xlarge]
+    Description: 16 cores (4xlarge) or 32 (8xlarge, about twice the price). A change applies from the next machine that starts.
 
 Resources:
   Bucket:
@@ -51,7 +56,7 @@ Resources:
             LaunchTemplateId: !Ref Template
             Version: !GetAtt Template.LatestVersionNumber
           Overrides:
-            - InstanceType: c7g.4xlarge
+            - InstanceType: !Ref MachineType
       Tags:
         - {Key: wesnoth, Value: "1", PropagateAtLaunch: false}  # the launch template tags the machines
         - {Key: project, Value: wesnoth-ai, PropagateAtLaunch: false}
@@ -65,7 +70,7 @@ Resources:
           Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
       LaunchTemplateData:
         ImageId: "{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id}}"
-        InstanceType: c7g.4xlarge
+        InstanceType: !Ref MachineType
         IamInstanceProfile: {Arn: !GetAtt MachineProfile.Arn}
         InstanceInitiatedShutdownBehavior: terminate
         MetadataOptions: {HttpTokens: required}
