@@ -37,7 +37,8 @@ def wasteful(request, game):
 class LearnedPolicy:
     """`best`: always take the action the network likes most, instead of drawing by probability.
     `record`: if given a list, every decision is appended as (request, position, index of the action, log-probability,
-    value, indices of the options that were ruled out).
+    value, indices of the purchases that were ruled out). Not the moves of the leader: a lesson to stay at home would also
+    keep him there in scenarios where he has to go somewhere.
     `leader_out`: a leader who cannot recruit has to leave the keep.
     `buy_well`: no wasteful purchases, and the leader stays until the money is spent.
     Both only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
@@ -80,5 +81,6 @@ class LearnedPolicy:
             index = int(torch.multinomial(liked.exp(), 1, generator=self.random))
         if self.record is not None:
             self.record.append((request, position, index, float(logp[index]), float(value),
-                                torch.nonzero(~allowed).flatten().tolist() if allowed.any() else []))
+                                [i for i in torch.nonzero(~allowed).flatten().tolist() if actions[i][0] in ("recruit", "recall")]
+                                if allowed.any() else []))
         return actions[index]

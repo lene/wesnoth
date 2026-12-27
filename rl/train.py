@@ -331,7 +331,7 @@ def main():
                              "recruits only one type, and its leader stays while there is money to recruit, so that it "
                              "learns what other purchases are good for")
     parser.add_argument("--teach", type=float, default=0, metavar="WEIGHT",
-                        help="besides learning from wins and defeats, move away from what --buy-well or --leader-out ruled out. "
+                        help="besides learning from wins and defeats, move away from the purchases that --buy-well ruled out. "
                              "A win gives credit to every purchase of the game, so by itself it hardly shows which were good")
     parser.add_argument("--buy-well-in", nargs="+", metavar="SCENARIO", help="only in these scenarios; default: all")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
