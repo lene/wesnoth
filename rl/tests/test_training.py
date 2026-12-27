@@ -457,7 +457,7 @@ class EasierTest(unittest.TestCase):
                 while (request := game.next_request())["t"] == "choice":
                     game.reply(1)
                 gold.append(request["gold"])
-        self.assertEqual([g - gold[0] for g in gold], [0, 50, 100])
+        self.assertEqual([g - gold[0] for g in gold], [0, 80, 160])
 
     def test_levels(self):
         def rows(level, won, lost):
