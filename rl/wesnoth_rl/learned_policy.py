@@ -22,13 +22,16 @@ def waiting(request, game):
 
 def wasteful(request, game):
     """The purchases that cost more than they need to, or give an army of one kind: recalling a unit when a new one of
-    its type is cheaper, and recruiting a type that already makes up half of the army, once there are three of them."""
+    its type is cheaper, and recruiting a type that already makes up half of the army, once there are three of them. Also
+    the moves of a leader who still has the money to recruit."""
     cost = {name: game.recruit_stats[name]["cost"] for name in request["recruits"]}
     army = Counter(u["type"] for u in request["units"] if u["side"] == request["side"] and not u["leader"])
     common = {name for name in cost if army[name] >= 3 and 2 * army[name] >= army.total()} if len(cost) > 1 else set()
     return ({("recall", r["id"], x, y) for r in request["recall"] if cost.get(r["type"], r["cost"]) < r["cost"]
              for x, y in request["recruit_hexes"]}
-            | {("recruit", name, x, y) for name in common for x, y in request["recruit_hexes"]})
+            | {("recruit", name, x, y) for name in common for x, y in request["recruit_hexes"]}
+            | {("move", u["x"], u["y"], x, y) for u in request["units"] if u["side"] == request["side"] and u["leader"]
+               and request["gold"] >= min(cost.values(), default=float("inf")) for x, y in u["reach"] or ()})
 
 
 class LearnedPolicy:
@@ -36,7 +39,7 @@ class LearnedPolicy:
     `record`: if given a list, every decision is appended as (request, position, index of the action, log-probability,
     value).
     `leader_out`: a leader who cannot recruit has to leave the keep.
-    `buy_well`: no wasteful purchases.
+    `buy_well`: no wasteful purchases, and the leader stays until the money is spent.
     Both only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
     pick with what the network would have done."""
 

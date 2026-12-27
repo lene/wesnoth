@@ -264,7 +264,8 @@ def main():
                              "that the bot learns what else a leader is good for")
     parser.add_argument("--buy-well", type=float, default=0, metavar="SHARE",
                         help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
-                             "recruits only one type, so that it learns what other purchases are good for")
+                             "recruits only one type, and its leader stays while there is money to recruit, so that it "
+                             "learns what other purchases are good for")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")

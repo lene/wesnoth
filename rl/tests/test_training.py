@@ -299,6 +299,10 @@ class LeaderTest(unittest.TestCase):
         self.assertEqual(wasteful(request, game), {("recall", "a", 1, 1)})
         self.assertEqual(wasteful({**request, "units": [unit] * 3}, game), {("recall", "a", 1, 1), ("recruit", "Footpad", 1, 1)})
         self.assertEqual(wasteful({**request, "units": [unit] * 3, "recruits": ["Footpad"]}, game), {("recall", "a", 1, 1)})
+        leader = {"side": 1, "leader": True, "type": "Captain", "x": 1, "y": 1, "reach": [[2, 1]]}
+        request = {**request, "units": [leader], "recall": []}
+        self.assertEqual(wasteful(request, game), {("move", 1, 1, 2, 1)})
+        self.assertEqual(wasteful({**request, "gold": 13}, game), set())
 
 
 class LearnTest(unittest.TestCase):
