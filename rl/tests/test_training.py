@@ -15,7 +15,7 @@ from train import (DISCOUNT, advance, below, credit, drop_old_starts, find_start
                    starts)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.game import difficulty_of  # noqa: E402
-from wesnoth_rl.prospects import CARRIED, LATER, Prospects, success  # noqa: E402
+from wesnoth_rl.prospects import CARRIED, LATER, Prospects, reward, success  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
@@ -541,6 +541,16 @@ class ProspectsTest(unittest.TestCase):
         self.assertAlmostEqual(poor, 0.2, delta=0.12)
         self.assertAlmostEqual(rich, 0.8, delta=0.12)
         self.assertAlmostEqual(prospects.worth("b", {**start, "units": 9}, 80), poor, delta=0.1)
+
+    def test_rewards_in_proportion_to_the_usual_start(self):
+        prospects = Prospects({"b": list(self.games(400, lambda start: start["gold"] / 500))})
+        start = {"gold": 20, "units": 6, "cost": 100, "experience": 20}
+        poor, usual, rich = (prospects.ratio("b", {**start, "gold": gold}, 80) for gold in (10, 50, 90))
+        self.assertAlmostEqual(usual, 1, delta=0.35)
+        self.assertGreater(rich, 1.8 * poor)
+        self.assertEqual(reward(100.0), reward(None))
+        self.assertAlmostEqual(reward(1.0) + 1, 2 * (reward(0.0) + 1))  # half of a usual victory's count is for later
+        self.assertIsNone(prospects.ratio("b", start, 80, lower_difficulty=True))
 
     def test_does_not_judge_from_few_games(self):
         self.assertIsNone(Prospects({"b": list(self.games(20, lambda start: 0.5))}).worth("b", {}, 0))

@@ -29,7 +29,7 @@ from wesnoth_rl import Game, GameError
 from wesnoth_rl.game import EASIER, difficulty_of
 from wesnoth_rl.encode import Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
-from wesnoth_rl.prospects import Prospects, by_scenario, carried, success
+from wesnoth_rl.prospects import Prospects, by_scenario, carried, reward, success
 from wesnoth_rl.network import Network, collate, load, save, save_average
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
@@ -78,14 +78,15 @@ def play(job):
                 path = starts / game.key / f"{uuid.uuid4().hex}.gz"
                 row["gold"] = game.save_start(path)
                 if prospects:
-                    row["worth"] = prospects.worth(game.key, carried(path), levels.get(game.key, 0), row["lower_difficulty"])
+                    judged = game.key, carried(path), levels.get(game.key, 0), row["lower_difficulty"]
+                    row["worth"], row["ratio"] = prospects.worth(*judged), prospects.ratio(*judged)
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    outcome = success(True, row.get("worth")) if row["result"] == "victory" else -1.0
+    outcome = reward(row.get("ratio")) if row["result"] == "victory" else -1.0
     advantages, returns = credit(values, potentials, outcome, purchases)
     return row, [(*r[:3], a, g, r[4]) for r, a, g in zip(record, advantages, returns)]
 
