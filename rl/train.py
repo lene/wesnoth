@@ -15,8 +15,12 @@ The directory gets latest.pt (network and optimizer), generation-*.pt every few 
 import argparse
 import json
 import math
+import os
 import pickle
 import random
+import statistics
+import struct
+import tempfile
 import time
 import uuid
 import zlib
@@ -29,13 +33,15 @@ import torch
 
 from wesnoth_rl import Game, GameError
 from wesnoth_rl.game import EASIER
-from wesnoth_rl.encode import Progress
+from wesnoth_rl.encode import PLANE, Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
+PORTIONS = (2, 4, 8, 16, 32)  # how many decisions a process may learn from at a time: Learners finds the fastest
 _loaded = (None, None)  # each process keeps the network it used last
+_learning = (None, None, None)  # and the one it learns with: (directory, step, network)
 
 
 def start_worker():
@@ -43,12 +49,18 @@ def start_worker():
 
 
 def pack(position):
-    """Most numbers in a position are zero, so this takes a small part of the memory."""
-    return zlib.compress(pickle.dumps(position, pickle.HIGHEST_PROTOCOL), 1)
+    """Most numbers in a position are zero, so this takes a small part of the memory. Its size comes first."""
+    size = struct.pack("<II", int(np.count_nonzero(position.planes[PLANE["on_board"]])), len(position.kinds))
+    return size + zlib.compress(pickle.dumps(position, pickle.HIGHEST_PROTOCOL), 1)
 
 
 def unpack(data):
-    return pickle.loads(zlib.decompress(data))
+    return pickle.loads(zlib.decompress(memoryview(data)[8:]))
+
+
+def size_of(data):
+    """The numbers of hexes and of legal actions of a packed position."""
+    return struct.unpack_from("<II", data)
 
 
 def with_difficulty(scenario, default=None):
@@ -109,13 +121,8 @@ def credit(values, potentials, outcome, purchases=()):
     return judged, advantages + np.array(values, np.float32)
 
 
-def gradient(job):
+def gradient(network, steps, args):
     """The gradient of the loss for some decisions, summed over them, and sums for the log."""
-    network, weights, half_precision, steps, args = job
-    if isinstance(network, dict):  # in another process, only its shape and weights arrive
-        network = Network(**network)
-        torch.nn.utils.vector_to_parameters(torch.from_numpy(weights), network.parameters())
-        network.half_precision = half_precision
     device = next(network.parameters()).device
     network.zero_grad()
     batch = collate([unpack(s[0]) for s in steps], device)
@@ -131,13 +138,84 @@ def gradient(job):
     entropy = -(logp.exp() * logp).sum()
     (-gain + args.value_weight * error - args.entropy * entropy).backward()
     found = torch.cat([p.grad.flatten() for p in network.parameters()])
-    return found.cpu().numpy(), {"value_error": error.item(), "entropy": entropy.item(),
-                                 "drift": (before - now).sum().item()}
+    return found, {"value_error": error.item(), "entropy": entropy.item(), "drift": (before - now).sum().item()}
 
 
-def learn(network, optimizer, steps, args, pool=None):
-    """Several passes over the decisions of this round. Returns averages for the log. With a pool, its processes share
-    the work: on processors, that is faster than one process with many threads."""
+def shared_array(path, size, mode="r+"):
+    return np.memmap(path, np.float32, mode, shape=(size,))
+
+
+def add_gradient(job):
+    """Runs in another process: adds the gradient for some decisions to this process's file. Returns the name of that
+    file and the sums for the log."""
+    global _learning
+    directory, step, config, half_precision, steps, args = job
+    if _learning[0] != directory:
+        _learning = directory, None, Network(**config)
+    network, new = _learning[2], _learning[1] != step
+    size = sum(p.numel() for p in network.parameters())
+    if new:
+        weights = np.array(shared_array(f"{directory}/weights", size, "r"))
+        torch.nn.utils.vector_to_parameters(torch.from_numpy(weights), network.parameters())
+        _learning = directory, step, network
+    network.half_precision = half_precision
+    found, numbers = gradient(network, steps, args)
+    path = Path(directory, f"gradient-{os.getpid()}")
+    total = shared_array(path, size, "r+" if path.exists() else "w+")
+    if new:
+        total[:] = found.numpy()
+    else:
+        total += found.numpy()
+    return path.name, numbers
+
+
+class Learners:
+    """Shares the work of learning between the processes of a pool, however many there are. The weights and gradients are
+    in shared memory, so that only the decisions have to be sent.
+
+    A process gets a few decisions at a time, from maps of similar size, because smaller maps are filled up to the
+    largest one. How many are best depends on the processor and on how many processes there are, so the first steps try
+    several numbers. This changes the speed, but not the result."""
+
+    def __init__(self, pool, tries=3):
+        self.pool, self.tries, self.step = pool, tries, 0
+        self.portion, self.seconds = None, {n: [] for n in PORTIONS}
+        self.memory = tempfile.TemporaryDirectory(prefix="wesnoth-ai-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+
+    def next_portion(self):
+        return self.portion or min(self.seconds, key=lambda n: len(self.seconds[n]))
+
+    def measured(self, portion, seconds):
+        if not self.portion:
+            self.seconds[portion].append(seconds)
+            if all(len(s) >= self.tries for s in self.seconds.values()):
+                self.portion = min(self.seconds, key=lambda n: statistics.median(self.seconds[n]))
+
+    def gradient(self, network, steps, args):
+        """As the function of the same name."""
+        started, directory, self.step = time.monotonic(), self.memory.name, self.step + 1
+        weights = torch.nn.utils.parameters_to_vector(network.parameters()).detach().numpy()
+        path = Path(directory, "weights")
+        shared_array(path, weights.size, "r+" if path.exists() else "w+")[:] = weights
+        portion = self.next_portion()
+        # The most work first, so that no process still has much to do when the others are finished.
+        ordered = sorted(steps, key=lambda s: size_of(s[0]), reverse=True)
+        results = list(self.pool.map(add_gradient, [
+            (directory, self.step, network.config, network.half_precision, ordered[i:i + portion], args)
+            for i in range(0, len(ordered), portion)]))
+        found, numbers = np.zeros_like(weights), Counter()
+        for name in {name for name, _ in results}:
+            found += shared_array(Path(directory, name), weights.size, "r")
+        for _, some in results:
+            for k, v in some.items():
+                numbers[k] += v
+        self.measured(portion, (time.monotonic() - started) / len(steps))
+        return torch.from_numpy(found), numbers
+
+
+def learn(network, optimizer, steps, args, learners=None):
+    """Several passes over the decisions of this round. Returns averages for the log. With Learners, several processes
+    share the work: on processors, that is faster than one process with many threads."""
     advantages = np.array([s[3] for s in steps])
     mean, spread = advantages.mean(), advantages.std() + 1e-6
     steps = [(*s[:3], (s[3] - mean) / spread, s[4]) for s in steps]
@@ -147,25 +225,17 @@ def learn(network, optimizer, steps, args, pool=None):
         random.shuffle(steps)
         for start in range(0, len(steps), args.batch):
             part = steps[start:start + args.batch]
-            if pool:
-                weights = torch.nn.utils.parameters_to_vector(parameters).detach().numpy()
-                size = math.ceil(len(part) / args.workers)
-                size = min(size, 32)  # small enough for the processor's cache
-                results = list(pool.map(gradient, [(network.config, weights, network.half_precision, part[i:i + size], args)
-                                                   for i in range(0, len(part), size)]))
-            else:
-                results = [gradient((network, None, None, part, args))]
-            whole = torch.from_numpy(sum(r[0] for r in results) / len(part)).to(parameters[0].device)
+            found, numbers = learners.gradient(network, part, args) if learners else gradient(network, part, args)
+            whole = found / len(part)
             position = 0
             for p in parameters:
                 p.grad = whole[position:position + p.numel()].view_as(p).clone()
                 position += p.numel()
             torch.nn.utils.clip_grad_norm_(parameters, 0.5)
             optimizer.step()
-            for _, numbers in results:
-                totals.update(numbers)
+            totals.update(numbers)
             seen += len(part)
-            drift = sum(numbers["drift"] for _, numbers in results) / len(part)
+            drift = numbers["drift"] / len(part)
         if drift > 0.05:  # the policy has moved far from the one that played: stop reusing these games
             break
     return {k: round(v / seen, 4) for k, v in totals.items()}
@@ -252,6 +322,12 @@ def interval(won, games):
     z, p = 1.96, won / games
     middle, half = p + z * z / 2 / games, z * math.sqrt(p * (1 - p) / games + z * z / 4 / games ** 2)
     return tuple(round(100 * (middle + sign * half) / (1 + z * z / games), 1) for sign in (-1, 1))
+
+
+def longest_first(jobs, seconds):
+    """So that no process still plays a long game when the others are finished. `seconds`: how long the games of each
+    scenario took lately; new ones could be long."""
+    return sorted(jobs, key=lambda job: seconds.get(job[2], math.inf), reverse=True)
 
 
 def play_many(pool, jobs):
@@ -362,6 +438,7 @@ def main():
         save(latest, network, optimizer=optimizer.state_dict(), round=0, decisions=0, levels=levels)
     print(f"{sum(p.numel() for p in network.parameters()):,} parameters, {device}, starting after round {done}", flush=True)
 
+    learners, seconds = Learners(pool) if device == "cpu" else None, {}
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
         carried = find_starts(args.starts, args.scenarios)
@@ -372,12 +449,16 @@ def main():
                  random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], random)]
         random.shuffle(jobs)
-        results = play_many(pool, jobs)
+        results = play_many(pool, longest_first(jobs, seconds))
+        for s in args.scenarios:
+            took = [r["seconds"] for r, _ in results if r["scenario"] == s and "seconds" in r]
+            seconds[s] = statistics.mean(took) if took else seconds.get(s, math.inf)
         played = time.monotonic()
         steps = [s for _, game in results for s in game]
         decisions += len(steps)
-        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, pool if device == "cpu" else None),
+        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
+               **({"portion": learners.portion} if learners else {}),
                "scenarios": summarize([r for r, _ in results]),
                **({"levels": levels, "at_level": {s: [sum(won), len(won)] for s, level in levels.items()
                                                   for won in [wins_at(level, [r for r, _ in results if r["scenario"] == s])]}} if levels else {}),

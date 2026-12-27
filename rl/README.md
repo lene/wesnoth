@@ -63,6 +63,10 @@ To start from a copy of the built-in AI instead of from nothing:
 With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, have more turns, or fewer, weaker or poorer enemies. The start moves back to the real one as
 the bot wins more. `log.jsonl` shows these games separately, and one game in eight always uses the real start.
 
+Playing and learning use all cores of the machine (`--workers` changes that). The first steps of learning find out how many
+decisions each process should get at a time; `portion` in `log.jsonl` is the result. More cores make a round shorter, but
+do not change what is learned from it. If a process dies, training stops; the same command continues after the last round.
+
 ### Whole campaigns
 
     python3 campaign.py Two_Brothers/01_Rooting_Out_a_Mage --policy out/x/latest.pt --games 40 --starts out/starts
@@ -85,7 +89,7 @@ permissions it needs.
 
 ### Training on AWS
 
-`aws/infrastructure.yaml` is a CloudFormation template for region eu-west-3. It creates a bucket for the progress and an
+`aws/infrastructure.yaml` (its parameter MachineType chooses between 16 and 32 cores) is a CloudFormation template for region eu-west-3. It creates a bucket for the progress and an
 Auto Scaling group that replaces the machine when AWS takes it back. Then:
 
     aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120
