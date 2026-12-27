@@ -244,9 +244,9 @@ def learn(network, optimizer, steps, args, learners=None):
 def carries_over(scenario, ease):
     """Whether a game can begin with the units of an earlier win, and can hand on its own. Most easier starts change
     where the units are or when the scenario begins, which does not go together; more turns and
-    fewer or poorer enemies do. "with_carryover" in a rule says that it works anyway."""
+    fewer or poorer enemies, or more gold, do. "with_carryover" in a rule says that it works anyway."""
     rule = EASIER.get(with_difficulty(scenario)[0], {})
-    return not ease or rule.get("with_carryover") or rule["kind"] in ("longer", "poorer", "fewer", "longer_and_fewer")
+    return not ease or rule.get("with_carryover") or rule["kind"] in ("longer", "poorer", "richer", "fewer", "longer_and_fewer")
 
 
 def starts(level, games, rng):

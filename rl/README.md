@@ -60,7 +60,7 @@ To start from a copy of the built-in AI instead of from nothing:
     python3 train.py out/better --start out/imitation/latest.pt --sharpness 1.5 --progress 0 \
         --rate 1e-4 --entropy 0.003 --games 192 --passes 2 --batch 512 --scenarios Two_Brothers/01_Rooting_Out_a_Mage
 
-With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, have more turns, or fewer, weaker or poorer enemies. The start moves back to the real one as
+With `--easier`, the scenarios in `goals/easier.json` start closer to their goal, have more turns, more gold, or fewer, weaker or poorer enemies. The start moves back to the real one as
 the bot wins more. `log.jsonl` shows these games separately, and one game in eight always uses the real start.
 
 Playing and learning use all cores of the machine (`--workers` changes that). The first steps of learning find out how many

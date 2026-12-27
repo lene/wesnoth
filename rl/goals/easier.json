@@ -6,7 +6,7 @@
   "The_South_Guard/02_Proven_by_the_Sword": {"kind": "closer", "unit": "Deoran", "x": 22, "y": 13, "keep_away": 1},
   "The_South_Guard/03_A_Desperate_Errand": {"kind": "closer", "unit": "Deoran", "x": 11, "y": 7, "keep_away": 1, "with_carryover": true},
   "Liberty/03_A_Strategy_of_Hope": {"kind": "weaker", "hitpoints": 20, "with_carryover": true},
-  "Two_Brothers/02_The_Chase": {"kind": "fewer", "enemies": 20},
+  "Two_Brothers/02_The_Chase": {"kind": "richer", "side": 1, "more": 160},
   "Two_Brothers/03_Guarded_Castle": {"kind": "longer_and_fewer", "extra_turns": 12, "enemies": 30},
   "Two_Brothers/04_Return_to_the_Village": {"kind": "poorer", "side": 2, "less": 80}
 }
