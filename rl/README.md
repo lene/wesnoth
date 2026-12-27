@@ -116,6 +116,7 @@ The add-on `addon/rl_bridge` prints what the side can see as JSON on stdout. It 
   practice games. By itself the bot let him wait there all game, and so never learned what else he is good for.
 - **Purchases:** with `--buy-well 0.5`, the bot buys an army of more than one type in half of the practice games,
   recalls no unit that is cheaper to recruit, and keeps the leader at home until the money is spent. By itself it recalled ordinary Footpads for 20 gold, though new ones cost 14.
+  `--teach WEIGHT` also moves the bot away from what these rules forbade: a win gives credit to every purchase of the game, so by itself it hardly shows which were good.
 - **Consequences for later scenarios:** with `--campaign`, a victory earns more, the better the campaign usually goes on from there. A small model learns this from
   the practice games, for gold, veterans and experience (`wesnoth_rl/prospects.py`).
 - **Danger:** for every hex a unit can move to or attack from, the network sees which visible enemies could strike there

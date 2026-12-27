@@ -87,7 +87,7 @@ def play(job):
     values = [r[3] for r in record]
     outcome = success(True, row.get("worth")) if row["result"] == "victory" else -1.0
     advantages, returns = credit(values, potentials, outcome, purchases)
-    return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
+    return row, [(*r[:3], a, g, r[4]) for r, a, g in zip(record, advantages, returns)]
 
 
 def credit(values, potentials, outcome, purchases=()):
@@ -126,7 +126,15 @@ def gradient(job):
     gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).sum()
     error = torch.nn.functional.mse_loss(value, target, reduction="sum")
     entropy = -(logp.exp() * logp).sum()
-    (-gain + args.value_weight * error - args.entropy * entropy).backward()
+    lesson = 0
+    if args.teach:
+        # Where a rule like --buy-well ruled something out: how much the network still wants that.
+        ruled_out = torch.zeros_like(logp)
+        for first, s in zip((torch.cumsum(counts, 0) - counts).tolist(), steps):
+            ruled_out[[first + i for i in s[5]]] = 1
+        wanted = torch.zeros(len(steps), device=device).index_add(0, batch["owner"], logp.exp() * ruled_out)
+        lesson = -torch.log1p(-wanted.clamp(max=0.99)).sum()
+    (-gain + args.value_weight * error - args.entropy * entropy + args.teach * lesson).backward()
     found = torch.cat([p.grad.flatten() for p in network.parameters()])
     return found.cpu().numpy(), {"value_error": error.item(), "entropy": entropy.item(),
                                  "drift": (before - now).sum().item()}
@@ -137,7 +145,7 @@ def learn(network, optimizer, steps, args, pool=None):
     the work: on processors, that is faster than one process with many threads."""
     advantages = np.array([s[3] for s in steps])
     mean, spread = advantages.mean(), advantages.std() + 1e-6
-    steps = [(*s[:3], (s[3] - mean) / spread, s[4]) for s in steps]
+    steps = [(*s[:3], (s[3] - mean) / spread, *s[4:]) for s in steps]
     totals, seen = Counter(), 0
     parameters = list(network.parameters())
     for _ in range(args.passes):
@@ -322,6 +330,9 @@ def main():
                         help="in this share of the games, the bot neither recalls units that are cheaper to recruit nor "
                              "recruits only one type, and its leader stays while there is money to recruit, so that it "
                              "learns what other purchases are good for")
+    parser.add_argument("--teach", type=float, default=0, metavar="WEIGHT",
+                        help="besides learning from wins and defeats, move away from what --buy-well or --leader-out ruled out. "
+                             "A win gives credit to every purchase of the game, so by itself it hardly shows which were good")
     parser.add_argument("--buy-well-in", nargs="+", metavar="SCENARIO", help="only in these scenarios; default: all")
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
