@@ -515,6 +515,9 @@ class EasierTest(unittest.TestCase):
         self.assertLess(games["easy"], games["half"])
         self.assertLess(games["half"], games["never"])
         self.assertGreater(games["easy"], 60)
+        games = share_games(320, {"easy": 0.9, "slipping": 0.8, "never": 0}, ["slipping"])
+        self.assertEqual(games["slipping"], games["never"])
+        self.assertLess(games["easy"], games["slipping"])
         rows = [{"scenario": "a", "ease": e, "result": r} for e, r in ((0, "victory"), (0, "defeat"), (50, "victory"))]
         self.assertEqual(recent_wins({"a": 0.1, "b": 0.3}, rows), {"a": 0.2, "b": 0.3})
 

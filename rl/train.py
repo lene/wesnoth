@@ -286,10 +286,11 @@ def next_level(level, rows):
     return max(level - 15, 0) if wins >= 0.75 else max(level - 3, 0) if wins >= 0.4 else min(level + 2, 100) if wins <= 0.1 else level
 
 
-def share_games(total, wins):
+def share_games(total, wins, more=()):
     """{scenario: games} for one round: more for scenarios the bot often loses, but enough for all of them that none is
-    forgotten. `wins` has the recent win rate of each from its real start."""
-    weights = {s: max(1 - w, 0.4) for s, w in wins.items()}
+    forgotten. `wins` has the recent win rate of each from its real start. Those in `more` get as many as a scenario
+    that is never won."""
+    weights = {s: 1 if s in more else max(1 - w, 0.4) for s, w in wins.items()}
     return {s: math.ceil(total * w / sum(weights.values())) for s, w in weights.items()}
 
 
@@ -348,6 +349,8 @@ def main():
                         help="campaign id/scenario id, and @ with a number for another difficulty than --difficulty")
     parser.add_argument("--rounds", type=int, default=100, help="stop after this many rounds in total")
     parser.add_argument("--games", type=int, default=64, help="games per round; scenarios the bot loses more often get more of them")
+    parser.add_argument("--more", nargs="+", default=[], metavar="SCENARIO",
+                        help="give these as many games as one that is never won, for example because the bot is forgetting them")
     parser.add_argument("--workers", type=int, default=torch.get_num_threads())
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=6)
@@ -444,7 +447,7 @@ def main():
         random.seed(args.seed * 1_000_003 + number)
         carried = find_starts(args.starts, args.scenarios)
         started = time.monotonic()
-        share = share_games(args.games, wins)
+        share = share_games(args.games, wins, args.more)
         jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, random) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
