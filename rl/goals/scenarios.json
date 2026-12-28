@@ -96,6 +96,12 @@
     {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]},
     {"text": "Death of Maddock", "type": "keep_alive", "units": ["Maddock"]}
   ],
+  "Liberty/05_Hide_and_Seek": [
+    {"text": "Enter the Grey Woods with Hans", "type": "reach", "units": ["Baldras"], "hexes": [[26, 48]]},
+    {"text": "Death of Baldras", "type": "keep_alive", "units": ["Baldras"]},
+    {"text": "Death of Harper", "type": "keep_alive", "units": ["Harper"]},
+    {"text": "Death of Hans", "type": "keep_alive", "units": ["Hans"]}
+  ],
   "Heir_To_The_Throne/01_The_Elves_Besieged": [
     {"text": "Move Konrad to the signpost in the northwest", "type": "reach", "units": ["Konrad"], "item": "signpost"},
     {"text": "Death of Konrad", "type": "keep_alive", "units": ["Konrad"]},
