@@ -289,8 +289,8 @@ def next_level(level, rows):
 def share_games(total, wins, more=()):
     """{scenario: games} for one round: more for scenarios the bot often loses, but enough for all of them that none is
     forgotten. `wins` has the recent win rate of each from its real start. Those in `more` get as many as a scenario
-    that is never won."""
-    weights = {s: 1 if s in more else max(1 - w, 0.4) for s, w in wins.items()}
+    that is never won. Those won nearly always get only a few, enough to notice when that changes."""
+    weights = {s: 1 if s in more else 0.1 if w >= 0.95 else max(1 - w, 0.4) for s, w in wins.items()}
     return {s: math.ceil(total * w / sum(weights.values())) for s, w in weights.items()}
 
 
