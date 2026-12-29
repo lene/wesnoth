@@ -119,7 +119,9 @@ def play(job):
         return row, []
     values = [r[3] for r in record]
     advantages, returns = credit(values, potentials, (1.0 if row["result"] == "victory" else -1.0) + finds * row.get("items", 0), purchases, turns if per_turn else None)
-    return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
+    # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
+    # would learn never to go there, because these detours lose games as long as it does not know what to do next.
+    return row, [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(record, advantages, returns)) if i not in policy.made_to or a > 0]
 
 
 def credit(values, potentials, outcome, purchases=(), turns=None):

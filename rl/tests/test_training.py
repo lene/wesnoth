@@ -503,18 +503,19 @@ class NotebookTest(unittest.TestCase):
                 self.assertEqual(position.planes[(PLANE["item_worked"], *cell(31, 14))], 1)
 
     def test_a_game_that_explores(self):
-        """Baldras has to go to the mace: whatever else he could do is not picked until he can get no closer this turn."""
-        policy = LearnedPolicy(Network(16, 2), seed=3, explore=True)
+        """Once the money is spent, Baldras has to go towards the mace, and does not get out of it by ending the turn."""
         with Game("Liberty", "02_Civil_Disobedience", notebook=Notebook()) as game:
-            taken = False
-            for _ in range(400):
-                if (request := game.next_request()) is None or (taken := game.notebook.taken > 0):
-                    break
-                action = policy(request, game)
-                if request["t"] == "obs":
-                    self.assertNotIn(action, straying(request, game, policy.chosen) - policy.refused)
-                game.reply(action)
-            self.assertTrue(taken)
+            while (request := game.next_request())["t"] == "choice":
+                game.reply(1)
+            self.assertEqual(straying(request, game, 0), set())  # there is money for recruits
+            request["gold"], request["notebook"]["items"] = 0, {}  # only the label counts
+            away, (position, actions) = straying(request, game, 0), encode(request, game)
+            baldras = next((u["x"], u["y"]) for u in request["units"] if u["id"] == "Baldras")
+            closer = position.features[:, FEATURE["move_named_closer"]]
+            left = [i for i, a in enumerate(actions) if a not in away and a[1:3] == baldras]
+            self.assertIn(("end",), away)
+            self.assertTrue(left)
+            self.assertTrue(all(closer[i] == closer.max() for i in left))
 
     def test_the_network_sees_the_map_of_earlier_games(self):
         with Game("RL_Test", "rl_tiny") as game:
