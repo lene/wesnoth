@@ -2,6 +2,7 @@
 """Start one spot machine, run benchmark.py on it, print the result and terminate it.
 
   aws/run.py c7g.4xlarge --region eu-west-3 --minutes 60 -- --speed-games 40 --win-games 0
+  aws/run.py g4dn.xlarge --script gpu.sh --minutes 40       gpu_speed.py on a machine with a graphics card
 
 Needs the AWS CLI and the permissions in aws/iam-policy.json. The machine terminates itself after
 --minutes even if this script is interrupted.
@@ -41,14 +42,15 @@ def main():
     parser.add_argument("--branch", default="claude/project-thread-isbexi")
     parser.add_argument("--zone", help="such as eu-west-3a; default is the cheapest one")
     parser.add_argument("--out")
-    parser.add_argument("arguments", nargs="*", help="for benchmark.py")
+    parser.add_argument("--script", default="machine.sh", help="what the machine does, a file in this directory")
+    parser.add_argument("arguments", nargs="*", help="for benchmark.py or gpu_speed.py")
     args = parser.parse_args()
 
     arch = "arm64" if re.match(r"[a-z]+\d+g", args.type) else "amd64"
     images = aws(args.region, "describe-images", "--owners", UBUNTU, "--filters",
                  f"Name=name,Values=ubuntu/images/hvm-ssd*/ubuntu-noble-24.04-{arch}-server-*")["Images"]
     image = max(images, key=lambda i: i["CreationDate"])
-    script = (HERE / "machine.sh").read_text().replace("@MINUTES@", str(args.minutes)) \
+    script = (HERE / args.script).read_text().replace("@MINUTES@", str(args.minutes)) \
         .replace("@BRANCH@", args.branch).replace("@ARGUMENTS@", " ".join(args.arguments))
     # Spot prices differ a lot between the zones of one region.
     prices = aws(args.region, "describe-spot-price-history", "--instance-types", args.type,

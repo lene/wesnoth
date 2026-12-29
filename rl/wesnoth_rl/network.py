@@ -94,6 +94,7 @@ class Network(nn.Module):
         super().__init__()
         self.config = {"channels": channels, "blocks": blocks, "sharpness": sharpness}
         self.sharpness = sharpness
+        self.whole_maps = False  # faster on graphics cards, slower on processors; the results are the same
         self.half_precision = False  # faster learning on processors and graphics cards that support bfloat16
         self.stem = HexConv(len(PLANES), channels)
         self.general = nn.Linear(len(GLOBALS), channels)
@@ -106,16 +107,54 @@ class Network(nn.Module):
             nn.init.zeros_(last.weight)
             nn.init.zeros_(last.bias)
 
+    def _autocast(self, device):
+        """`half_precision`: True for bfloat16, or torch.float16 for older graphics cards."""
+        kind = self.half_precision if isinstance(self.half_precision, torch.dtype) else torch.bfloat16
+        return torch.autocast(device.type, kind, enabled=bool(self.half_precision))
+
+    def _whole_maps(self, batch):
+        """The same calculation as with Hexes, but on whole maps, with their empty corners. Graphics cards do this much
+        faster. Returns a function that looks up hexes, and the summary."""
+        planes = batch["planes"]
+        exists = (planes[:, PLANE["on_board"]] > 0)[:, None]
+        mask = exists.to(planes.dtype)
+        sizes = mask.sum((2, 3))
+        near = planes.new_zeros(3, 3)
+        for r, c in NEAR:
+            near[r, c] = 1
+
+        def conv(layer, x):
+            return F.conv2d(x, layer.weight * near, layer.bias, padding=1)
+
+        def overall(x):
+            return torch.cat([x.sum((2, 3), dtype=torch.float32) / sizes, x.masked_fill(~exists, -1e9).amax((2, 3)).float()], 1)
+
+        with self._autocast(planes.device):
+            x = (planes * mask).to(memory_format=torch.channels_last)
+            x = (conv(self.stem, x) + self.general(batch["globals"])[:, :, None, None]) * mask
+            for block in self.blocks:
+                y = F.relu(conv(block.first, F.relu(x))) * mask
+                y = (y + block.overview(overall(y))[:, :, None, None]) * mask
+                x = x + conv(block.second, F.relu(y)) * mask
+        x = F.relu(x.float())
+        cells = x.permute(0, 2, 3, 1).reshape(len(x), -1, x.shape[1])
+        return lambda owner, place: cells[owner, place], overall(x)
+
     def forward(self, batch):
         """Returns the log-probability of each legal action (all positions one after another) and each position's value."""
-        hexes = Hexes(batch["planes"][:, PLANE["on_board"]] > 0)
-        with torch.autocast(batch["planes"].device.type, torch.bfloat16, enabled=self.half_precision):
-            x = hexes.clear(self.stem(hexes.pick(batch["planes"]), hexes) + self.general(batch["globals"])[:, None])
-            for block in self.blocks:
-                x = block(x, hexes)
-        x = F.relu(x.float())
-        whole, owner = summary(x, hexes), batch["owner"]
-        sources, targets = (x[owner, hexes.numbers[owner, batch[name]]] for name in ("sources", "targets"))
+        if self.whole_maps:
+            look, whole = self._whole_maps(batch)
+            owner = batch["owner"]
+            sources, targets = (look(owner, batch[name]) for name in ("sources", "targets"))
+        else:
+            hexes = Hexes(batch["planes"][:, PLANE["on_board"]] > 0)
+            with self._autocast(batch["planes"].device):
+                x = hexes.clear(self.stem(hexes.pick(batch["planes"]), hexes) + self.general(batch["globals"])[:, None])
+                for block in self.blocks:
+                    x = block(x, hexes)
+            x = F.relu(x.float())
+            whole, owner = summary(x, hexes), batch["owner"]
+            sources, targets = (x[owner, hexes.numbers[owner, batch[name]]] for name in ("sources", "targets"))
         score = self.score(torch.cat([sources, targets, whole[owner], self.kind(batch["kinds"]), batch["features"]], 1)).squeeze(1)
         # A unit with 40 places to go should not get 40 times the attention of one that can only attack: at first,
         # every (unit, kind of action) is equally likely.

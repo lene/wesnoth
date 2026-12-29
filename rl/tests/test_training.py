@@ -259,6 +259,10 @@ class NetworkTest(unittest.TestCase):
         with torch.no_grad():
             together, values = network(collate(mixed))
             alone = [network(collate([p])) for p in mixed]
+            network.whole_maps = True  # the way graphics cards calculate it
+            whole = network(collate(mixed))
+        torch.testing.assert_close(whole[0], together, atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(whole[1], values, atol=1e-4, rtol=1e-4)
         torch.testing.assert_close(together, torch.cat([a[0] for a in alone]), atol=1e-4, rtol=1e-4)
         torch.testing.assert_close(values, torch.cat([a[1] for a in alone]), atol=1e-4, rtol=1e-4)
 
