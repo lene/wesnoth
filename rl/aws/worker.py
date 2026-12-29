@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs on the training machine: continues the training named in run.json and copies its progress to the bucket, or plays the
-games for another computer that learns ("program": "player.py" in run.json).
+games for another computer that learns ("program": "player.py" in run.json). A machine with a graphics card reads
+learner.json instead, and learns from the games of the other group.
 
 The Auto Scaling group replaces the machine whenever it disappears, so this program has to stop the group itself:
 when training is finished, after MAX_ATTEMPTS starts in a row without a finished round, or if no end date is set.
@@ -21,6 +22,8 @@ import boto3
 from botocore.exceptions import ClientError
 
 BUCKET, GROUP = os.environ["BUCKET"], os.environ["GROUP"]
+RUN = os.environ.get("RUN", "run.json")  # which file in the bucket says what this machine does
+PLAYERS = os.environ.get("PLAYERS")  # on a machine that only learns: the group whose machine plays for it
 MAX_ATTEMPTS = 3
 REPOSITORY = Path(__file__).resolve().parent.parent.parent
 LOG = Path(os.environ.get("WORKER_LOG", "/var/log/wesnoth-ai.log"))
@@ -60,8 +63,15 @@ def stop_group(reason):
             time.sleep(60)
 
 
-def has_end_date():
-    found = boto3.client("autoscaling").describe_scheduled_actions(AutoScalingGroupName=GROUP)
+def wake_players(bucket, name):
+    """The machine that plays stops when nobody learns, for example while AWS had no graphics card for us."""
+    players = json.loads(bucket.read("run.json"))
+    if players["name"] == name and players.get("program") == "player.py" and has_end_date(PLAYERS):
+        boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName=PLAYERS, DesiredCapacity=1)
+
+
+def has_end_date(group=GROUP):
+    found = boto3.client("autoscaling").describe_scheduled_actions(AutoScalingGroupName=group)
     return any(a.get("DesiredCapacity") == 0 and a["StartTime"] > datetime.now(timezone.utc)
                for a in found["ScheduledUpdateGroupActions"])
 
@@ -83,6 +93,10 @@ def prepare(bucket):
     def run(command):
         subprocess.run(command, shell=True, check=True, cwd=REPOSITORY)
 
+    if PLAYERS:
+        run("rl/aws/gpu-driver.sh")
+        run(f"{sys.executable} -m pip install -q numpy torch")
+        return
     run("apt-get install -y " + " ".join(PACKAGES.split()))
     run(f"{sys.executable} -m pip install -q numpy")
     run(f"{sys.executable} -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu")
@@ -155,9 +169,9 @@ class Progress:
         return new
 
 
-def copy_log(bucket, name):
+def copy_log(bucket, name, whose=""):
     if LOG.exists():
-        bucket.write(f"runs/{name}/machine.log", LOG.read_bytes()[-200_000:])
+        bucket.write(f"runs/{name}/machine{whose}.log", LOG.read_bytes()[-200_000:])
 
 
 def train(bucket, run, wait=10):
@@ -166,9 +180,9 @@ def train(bucket, run, wait=10):
     if run.get("program") == "player.py":  # another computer learns; this one plays for it and keeps nothing itself
         process = subprocess.Popen([sys.executable, "player.py", f"s3://{BUCKET}/runs/{name}", *run["arguments"]], cwd=REPOSITORY / "rl")
         while (ended := process.poll()) is None:
-            copy_log(bucket, name)
+            copy_log(bucket, name, "-player")
             time.sleep(6 * wait)
-        copy_log(bucket, name)
+        copy_log(bucket, name, "-player")
         say(f"player.py ended with code {ended}")
         return "finished" if ended == 0 else None
     directory = REPOSITORY / "rl" / "out" / name
@@ -194,8 +208,9 @@ def train(bucket, run, wait=10):
 
 def main(prepare=prepare, wait=10):
     bucket = Bucket()
-    run = json.loads(bucket.read("run.json"))
-    attempts_key = f"runs/{run['name']}/attempts"
+    run = json.loads(bucket.read(RUN))
+    whose = "-player" if run.get("program") == "player.py" else ""  # both machines of a run use the same directory
+    attempts_key = f"runs/{run['name']}/attempts{whose}"
     try:
         tag_spot_request()
     except Exception as error:  # not worth stopping for
@@ -213,8 +228,10 @@ def main(prepare=prepare, wait=10):
             if not prepared:
                 prepare(bucket)
                 prepared = True
+            if PLAYERS:
+                wake_players(bucket, run["name"])
             if train(bucket, run, wait):
-                bucket.write(f"runs/{run['name']}/finished", b"")
+                bucket.write(f"runs/{run['name']}/finished{whose}", b"")
                 return stop_group("training is finished")
         except (subprocess.CalledProcessError, OSError, ClientError) as error:
             say("failed:", error)

@@ -96,6 +96,7 @@ Auto Scaling group that replaces the machine when AWS takes it back. Then:
     aws/group.py start better --network out/better/latest.pt -- --progress 0 ...  # goes on from a network made here
     aws/group.py start both --network ... --starts starts.tar -- --starts out/both/starts ...  # with later scenarios
     aws/group.py start big --machine c8g.8xlarge -- ...  # 32 cores instead of 16
+    aws/group.py start big --learn-on-gpu -- ...  # 16 cores play while a small machine with a graphics card learns
     aws/group.py status --log 2000
     aws/group.py fetch out/tiny
     aws/group.py stop
@@ -103,8 +104,12 @@ Auto Scaling group that replaces the machine when AWS takes it back. Then:
 `--machine` can be any type in the parameter `MachineTypes` of the stack. It goes through a small function in the stack that
 changes nothing but the type, because AWS permissions could not keep the price limit otherwise.
 
-Limits on the cost, whatever the type: at most one machine, spot only, at most $0.20 per hour, and AWS stops the group two days after the
-start at the latest. `aws/worker.py`, which runs on the machine, stops the group earlier when training is finished, after
+With `--learn-on-gpu`, the machine of a second group learns, and the first one only plays for it (`player.py`). They
+exchange games and networks through the bucket. When AWS takes one of them back, the other goes on as far as it can. Any
+computer with a graphics card can learn in the same way, with `train.py --play-at s3://BUCKET/runs/NAME`.
+
+Limits on the cost, whatever the type: at most one machine per group, spot only, at most $0.20 per hour for the first and
+$0.15 for the one with the graphics card, and AWS stops both groups two days after the start at the latest. `aws/worker.py`, which runs on the machine, stops the group earlier when training is finished, after
 three starts in a row without a finished round, and when no end date is set.
 
 ## How it works

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
@@ -48,7 +49,7 @@ class WorkerTest(unittest.TestCase):
 
     def start(self, name, arguments, end=True):
         for old in self.scaling.describe_scheduled_actions()["ScheduledUpdateGroupActions"]:
-            self.scaling.delete_scheduled_action(AutoScalingGroupName="wesnoth-ai",
+            self.scaling.delete_scheduled_action(AutoScalingGroupName=old["AutoScalingGroupName"],
                                                  ScheduledActionName=old["ScheduledActionName"])
         if end:
             self.scaling.put_scheduled_update_group_action(
@@ -72,20 +73,35 @@ class WorkerTest(unittest.TestCase):
     def clear_disk(self, name):
         shutil.rmtree(self.worker.REPOSITORY / "rl" / "out" / name)
 
-    def test_plays_for_another_computer(self):
-        self.start("t0", ["--workers", "2", "--wait", "0.5"])
-        run = json.loads(self.get("run.json"))
-        self.s3.put_object(Bucket="test-bucket", Key="run.json", Body=json.dumps({**run, "program": "player.py"}))
-        out = Path(tempfile.mkdtemp())
-        learner = subprocess.Popen([sys.executable, "train.py", str(out), "--rounds", "2", "--play-at", "s3://test-bucket/runs/t0", *FAST],
-                                   cwd=self.worker.REPOSITORY / "rl")
+    def test_one_machine_plays_and_another_learns(self):
+        self.scaling.create_auto_scaling_group(AutoScalingGroupName="wesnoth-ai-gpu", LaunchConfigurationName="l", MinSize=0,
+                                               MaxSize=1, DesiredCapacity=1, AvailabilityZones=["eu-west-3a"])
+        self.start("t0", [])
+        self.scaling.put_scheduled_update_group_action(
+            AutoScalingGroupName="wesnoth-ai-gpu", ScheduledActionName="end-gpu", DesiredCapacity=0,
+            StartTime=datetime.now(timezone.utc) + timedelta(hours=48))
+        for file, run in (("run.json", {"program": "player.py", "arguments": ["--workers", "2", "--wait", "0.5"]}),
+                          ("learner.json", {"arguments": ["--rounds", "3", "--play-at", "s3://test-bucket/runs/t0", *FAST]})):
+            self.s3.put_object(Bucket="test-bucket", Key=file, Body=json.dumps({"name": "t0", **run}))
+        self.scaling.set_desired_capacity(AutoScalingGroupName="wesnoth-ai", DesiredCapacity=0)  # the learner has to start it
+        code = f"import worker; worker.REPOSITORY = worker.Path({str(self.worker.REPOSITORY)!r}); " \
+               "worker.tag_spot_request = lambda: None; worker.main(prepare=lambda bucket: None, wait=0.2)"
+        learner = subprocess.Popen([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent / "aws",
+                                   env={**os.environ, "GROUP": "wesnoth-ai-gpu", "RUN": "learner.json", "PLAYERS": "wesnoth-ai"})
         self.addCleanup(learner.kill)
+        end = time.monotonic() + 60
+        while not self.wanted():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.2)
         self.run_worker()
         self.assertEqual(learner.wait(60), 0)
-        self.assertEqual(self.wanted(), 0)
-        self.assertEqual(self.get("runs/t0/attempts"), b"0")
-        self.assertEqual(self.get("runs/t0/machine.log"), b"the log")
-        self.assertEqual(len((out / "log.jsonl").read_text().splitlines()), 2)
+        self.assertEqual([g["DesiredCapacity"] for g in self.scaling.describe_auto_scaling_groups()["AutoScalingGroups"]], [0, 0])
+        self.assertEqual(self.rounds("t0"), [1, 2, 3])
+        for name in ("attempts", "attempts-player"):
+            self.assertEqual(self.get(f"runs/t0/{name}"), b"0")
+        for name in ("machine.log", "machine-player.log"):
+            self.assertEqual(self.get(f"runs/t0/{name}"), b"the log")
+        self.scaling.delete_auto_scaling_group(AutoScalingGroupName="wesnoth-ai-gpu", ForceDelete=True)
 
     def test_finishes_and_continues_on_an_empty_machine(self):
         self.start("t1", ["--rounds", "1", *FAST])

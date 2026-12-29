@@ -120,8 +120,9 @@ class Elsewhere:
     """The learner's side. Rounds are ordered before they are needed, so that nobody waits: the player plays round N with
     the network from before round N - 1."""
 
-    def __init__(self, store, pool, starts=None, wait=5):
-        self.store, self.pool, self.starts, self.wait = store, pool, starts, wait
+    def __init__(self, store, pool, starts=None, wait=10, give_up=90):
+        """`give_up`: after this many minutes without a new game, so that an AWS machine does not wait for days."""
+        self.store, self.pool, self.starts, self.wait, self.give_up = store, pool, starts, wait, 60 * give_up
 
     def ordered(self, number):
         return round_name(number) in self.store.names("jobs/")
@@ -138,7 +139,7 @@ class Elsewhere:
     def collect(self, number):
         """Waits for the games of a round. Returns them like train.play_many."""
         count = len(pickle.loads(self.store.read(f"jobs/{round_name(number)}"))["jobs"])
-        results, seen, waiting = {}, set(), time.monotonic()
+        results, seen, last, told = {}, set(), time.monotonic(), 0
         while len(results) < count:
             new = {name: games for name, games in finished_games(self.store, number).items() if name not in seen}
             for name in new:
@@ -148,10 +149,15 @@ class Elsewhere:
                 if not data:
                     raise SystemExit(f"{key} has been used before: the training files are older than the games")
                 results.update(self._open(data))
-            if not new:
-                if time.monotonic() - waiting > 600:
+            if new:
+                last, told = time.monotonic(), 0
+            elif len(results) < count:
+                idle = time.monotonic() - last
+                if idle > self.give_up:
+                    raise SystemExit(f"no games for {idle / 60:.0f} minutes")
+                if idle > told + 600:
                     print(f"still waiting for {count - len(results)} games of round {number}", flush=True)
-                    waiting = time.monotonic()
+                    told = idle
                 time.sleep(self.wait)
         return [results[i] for i in range(count)]
 
@@ -164,7 +170,9 @@ class Elsewhere:
         return {i: (row, steps) for (i, row, _), steps in zip(games, self.pool.map(open_game, [g for _, _, g in games]))}
 
     def forget(self, number):
-        """Once the learner has saved what it learned: empties the files of a round."""
+        """Empties the files of a round, once what was learned from it is safe."""
+        if number < 1 or not self.store.read(f"jobs/{round_name(number)}"):
+            return
         self.store.write(f"jobs/{round_name(number)}", b"")
         for name in finished_games(self.store, number):
             self.store.write(f"games/{round_name(number)}/{name}", b"")

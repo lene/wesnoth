@@ -1,6 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  Wesnoth AI training. One spot machine that is replaced when AWS takes it back, and a bucket for its progress.
+  Wesnoth AI training. One spot machine that is replaced when AWS takes it back, a second small one with a graphics card
+  if wanted, and a bucket for their progress.
   Creating this starts no machine. Delete the stack to remove everything except the bucket.
 
 Parameters:
@@ -14,6 +15,11 @@ Parameters:
     Description: >
       Machines that "group.py start --machine" may choose. 2xlarge has 8 cores, 4xlarge 16, 8xlarge 32. Only ARM types
       (the letter g). The limit of one machine and the price limit apply to all of them.
+  GpuMachineType:
+    Type: String
+    Default: g4dn.xlarge
+    AllowedValues: [g4dn.xlarge, g6.xlarge]
+    Description: The machine with a graphics card for "group.py start --learn-on-gpu". It learns while the other one plays.
 
 Resources:
   Bucket:
@@ -69,6 +75,34 @@ Resources:
         - {Key: project, Value: wesnoth-ai, PropagateAtLaunch: false}
         - {Key: bucket, Value: !Ref Bucket, PropagateAtLaunch: false}
 
+  GpuGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: wesnoth-ai-gpu
+      # Safeguard: never more than one machine, and none until training is started.
+      MinSize: "0"
+      MaxSize: "1"
+      DesiredCapacity: "0"
+      AvailabilityZones: [eu-west-3a, eu-west-3b, eu-west-3c]
+      HealthCheckType: EC2
+      MixedInstancesPolicy:
+        InstancesDistribution:
+          # Safeguard: spot machines only, and never above this price per hour. Above it, training waits.
+          OnDemandBaseCapacity: 0
+          OnDemandPercentageAboveBaseCapacity: 0
+          SpotAllocationStrategy: price-capacity-optimized
+          SpotMaxPrice: "0.15"
+        LaunchTemplate:
+          LaunchTemplateSpecification:
+            LaunchTemplateId: !Ref GpuTemplate
+            Version: !GetAtt GpuTemplate.LatestVersionNumber
+          Overrides:
+            - InstanceType: !Ref GpuMachineType
+      Tags:
+        - {Key: wesnoth, Value: "1", PropagateAtLaunch: false}  # the launch template tags the machines
+        - {Key: project, Value: wesnoth-ai, PropagateAtLaunch: false}
+        - {Key: bucket, Value: !Ref Bucket, PropagateAtLaunch: false}
+
   Template:
     Type: AWS::EC2::LaunchTemplate
     Properties:
@@ -108,6 +142,47 @@ Resources:
             # machine back: then the group should start another one.
             if [ $? = 1 ] && [ "$(systemctl is-system-running)" != stopping ]; then
               /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="wesnoth-ai", DesiredCapacity=0)'
+            fi
+
+  GpuTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
+      LaunchTemplateData:
+        ImageId: "{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id}}"
+        InstanceType: !Ref GpuMachineType
+        IamInstanceProfile: {Arn: !GetAtt MachineProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required}
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: {VolumeSize: 30, VolumeType: gp3, DeleteOnTermination: true}
+        TagSpecifications:
+          - {ResourceType: instance, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+          - {ResourceType: volume, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+          - {ResourceType: network-interface, Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # What to train, and with which branch of the code, is in learner.json in the bucket.
+            exec > /var/log/wesnoth-ai.log 2>&1
+            export HOME=/root DEBIAN_FRONTEND=noninteractive AWS_DEFAULT_REGION=${AWS::Region}
+            export BUCKET=${Bucket} GROUP=wesnoth-ai-gpu RUN=learner.json PLAYERS=wesnoth-ai
+            for try in 1 2 3 4 5; do apt-get update && apt-get install -y git python3-venv && break; sleep 20; done
+            python3 -m venv /opt/venv && /opt/venv/bin/pip install -q boto3
+            /opt/venv/bin/python - > /tmp/branch <<'END'
+            import boto3, json, os
+            body = boto3.client("s3").get_object(Bucket=os.environ["BUCKET"], Key="learner.json")["Body"]
+            print(json.load(body)["branch"])
+            END
+            git clone --depth 1 --branch "$(cat /tmp/branch)" https://github.com/lene/wesnoth /opt/wesnoth
+            cd /opt/wesnoth/rl && /opt/venv/bin/python aws/worker.py
+            # The worker stops the group itself. If it could not even run, do it here, but not when AWS takes the
+            # machine back: then the group should start another one.
+            if [ $? = 1 ] && [ "$(systemctl is-system-running)" != stopping ]; then
+              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="wesnoth-ai-gpu", DesiredCapacity=0)'
             fi
 
   # Choosing the machine. IAM cannot limit the spot price when somebody changes an Auto Scaling group, so nobody gets that
@@ -208,6 +283,8 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       Description: What a Wesnoth AI training machine may do
+      ManagedPolicyArns:
+        - "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"  # to log in with Session Manager
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -226,10 +303,12 @@ Resources:
                 Effect: Allow
                 Action: "s3:ListBucket"
                 Resource: !GetAtt Bucket.Arn
-              - Sid: StopTheGroup  # size 0 or 1, because MaxSize is 1
+              - Sid: StartAndStopTheGroups  # size 0 or 1, because MaxSize is 1. The one that learns starts the one that plays
                 Effect: Allow
                 Action: "autoscaling:SetDesiredCapacity"
-                Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+                Resource:
+                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
               - Sid: Look
                 Effect: Allow
                 Action: ["autoscaling:DescribeScheduledActions", "ec2:DescribeInstances"]
@@ -269,11 +348,15 @@ Resources:
           - Sid: StartAndStop  # cannot change the maximum size or the price limit
             Effect: Allow
             Action: "autoscaling:SetDesiredCapacity"
-            Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+            Resource:
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
           - Sid: SetTheEndDate  # a scheduled change cannot allow more than one machine either
             Effect: Allow
             Action: "autoscaling:PutScheduledUpdateGroupAction"
-            Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+            Resource:
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
             Condition:
               NumericLessThanEqualsIfExists: {"autoscaling:MaxSize": "1", "autoscaling:MinSize": "0"}
 

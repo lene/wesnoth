@@ -554,7 +554,7 @@ def main():
             done = number
             carried = find_starts(args.starts, args.scenarios)
             order_rounds(number + args.ahead)
-            elsewhere.forget(number)
+            elsewhere.forget(number - 1)  # not this round yet: on AWS, the new network still has to be copied to the bucket
             if args.ahead == 1 and number < args.rounds:
                 coming = collector.submit(elsewhere.collect, number + 1)
     if elsewhere:

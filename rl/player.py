@@ -66,7 +66,7 @@ class Round:
                 Path(f"{path}.json").unlink()
         self.store.write(f"games/{exchange.round_name(self.number)}/" + "-".join(str(i) for i, *_ in self.ready),
                          pickle.dumps({"games": self.ready, "starts": starts}, 5))
-        self.store.write("attempts", b"0")  # tells aws/worker.py that this machine works
+        self.store.write("attempts-player", b"0")  # tells aws/worker.py that this machine works
         self.ready = []
 
 
