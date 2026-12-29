@@ -35,10 +35,11 @@ PLANES = (["on_board", "unknown", "fogged", "village", "castle", "keep", "healin
            "cost", "moves", "max_moves", "attacks_left", "light", "poisoned", "slowed", "melee", "ranged"]
           + ["deals_" + d for d in DAMAGE_TYPES] + ["resists_" + d for d in DAMAGE_TYPES]
           + ["can_" + a for a in ABILITIES] + ["hits_" + e for e in EFFECTS] + ["loyal", "light_next", "item"]
-          + ["past_enemy", "past_gone", "past_leader", "past_goal", "past_cost"])
+          + ["past_enemy", "past_gone", "past_leader", "past_goal", "past_cost"]
+          + ["named_place", "remembered", "item_remembered", "item_worked"])
 PLANE = {name: i for i, name in enumerate(PLANES)}
 GLOBALS = ["turn", "turns_left", "gold", "income", "lawful_bonus", "own_units", "enemy_units", "recalls",
-           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"] + [f"lawful_bonus_in_{n}" for n in range(1, 6)] + ["enemies_past"]
+           "goal_defeat", "goal_reach", "goal_survive", "goal_kill_count"] + [f"lawful_bonus_in_{n}" for n in range(1, 6)] + ["enemies_past", "notebook"]
 FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near", "move_closer", "move_healing",
              "move_from_keep", "move_to_keep",
              "attack_damage", "attack_kill", "attack_received", "attack_death", "attack_on_goal", "attack_ranged",
@@ -56,7 +57,9 @@ FEATURES = (["move_distance", "move_defense", "move_village", "move_enemies_near
             + ["move_errand_done"]
             + ["move_healer", "move_cure", "move_leader", "move_item"] + ["attack_" + e for e in LASTING]
             + ["unit_can_" + a for a in ABILITIES] + ["unit_hits_" + e for e in EFFECTS] + ["unit_loyal", "unit_xp"]
-            + ["move_past_threats", "move_past_closer"])
+            + ["move_past_threats", "move_past_closer"]
+            + ["move_named_closer", "move_named_arrives", "move_item_new", "move_item_new_closer", "move_item_worked",
+               "move_item_worked_closer"])
 FEATURE = {name: i for i, name in enumerate(FEATURES)}
 
 
@@ -283,13 +286,23 @@ def encode(request, game, banned=()):
         column[PLANE["enemy_move_cost"]], column[PLANE["enemy_defense"]] = enemy_terrain[code]
         by_code[code] = column
     away = distances(wins, *planes.shape[1:]) if wins else None  # from the nearest goal
+    # The network sees what it cannot see now, but saw in an earlier game, as unknown terrain with a village etc.
+    notebook = request.get("notebook") or {"games": 0, "terrain": {}, "types": {}, "items": {}}
+    for code, info in notebook["types"].items():
+        column = by_code[code].copy() if code in by_code else np.zeros(len(PLANES), np.float32)
+        for name in ("village", "castle", "keep"):
+            column[PLANE[name]] = bool(info.get(name))
+        column[PLANE["healing"]] = (info.get("healing") or 0) / 8
+        column[[PLANE["on_board"], PLANE["unknown"], PLANE["remembered"]]] = 1
+        by_code["remembered", code] = column
     hidden = np.zeros(len(PLANES), np.float32)
     hidden[[PLANE["on_board"], PLANE["unknown"]]] = 1
     fog = request.get("fog")
     for y in range(1, height + 1):
         for x in range(1, width + 1):
             row, column = cell(x, y)
-            planes[:, row, column] = by_code.get(board["terrain"][y - 1][x - 1], hidden)
+            code = board["terrain"][y - 1][x - 1] or ("remembered", notebook["terrain"].get((x, y)))
+            planes[:, row, column] = by_code.get(code, hidden)
             if fog and fog[y - 1][x - 1] == "1":
                 put("fogged", x, y)
             if wins:
@@ -305,6 +318,14 @@ def encode(request, game, banned=()):
     lying = {(x, y) for x, y, image in board.get("items") or () if image.startswith("items/")}  # not signposts and scenery
     for x, y in lying:
         put("item", x, y)
+    present = {u["id"] for u in own}
+    for (x, y), item in notebook["items"].items():
+        put("item_remembered", x, y, (x, y) not in lying)
+        put("item_worked", x, y, bool(item["worked"] & present))
+    named = request.get("named_places") or {}
+    for hexes in named.values():
+        for x, y in hexes:
+            put("named_place", x, y)
 
     # Goals and units
     protect, defeat = set(), set()
@@ -361,7 +382,7 @@ def encode(request, game, banned=()):
                         request["lawful_bonus"] / 25, len(own) / 10, len(enemies) / 10, len(request["recall"]) / 10,
                         *("defeat" in goal_types, bool({"reach", "explore"} & goal_types), "survive" in goal_types,
                           "kill_count" in goal_types), *coming, *[0] * (5 - len(coming)),
-                        len(past) / 10], np.float32)
+                        len(past) / 10, min(notebook["games"], 10) / 10], np.float32)
 
     # Legal actions
     actions, rows, groups = [], [], []
@@ -408,6 +429,13 @@ def encode(request, game, banned=()):
         feature("move_threat_damage", danger)
         feature("move_threat_protected", danger * (unit["id"] in protect))
 
+    def found(unit):
+        """Places that could be worth a visit by this unit, by what a player knows: (feature, hexes)."""
+        name = unit["id"]
+        new = [h for h, i in notebook["items"].items() if name not in i["tried"]]
+        worked = [h for h, i in notebook["items"].items() if name in i["worked"]]
+        return [(f, set(hexes)) for f, hexes in (("move_item_new", new), ("move_item_worked", worked)) if hexes]
+
     helpers = [(u, stats[u["id"]], stats[u["id"]].get("effects") or {}) for u in units if not u["enemy"]]
     helpers = [(u, s, able) for u, s, able in helpers if "heals" in able or "cures" in able or "leadership" in able]
 
@@ -430,6 +458,8 @@ def encode(request, game, banned=()):
         here, s = (u["x"], u["y"]), stats[u["id"]]
         here_code = board["terrain"][here[1] - 1][here[0] - 1]
         far = away[cell(*here)] if wins else 0
+        useful = found(u)
+        named_way = _way_to(named[u["id"]], s["move_cost"], board) if u["id"] in named else None
         look = around.for_unit(u) if u["moves"] > 0 or u["reach"] else None
         if u["moves"] > 0:
             # Staying put is one of the places a unit can choose. It keeps the unit from being offered moves again.
@@ -457,6 +487,14 @@ def encode(request, game, banned=()):
                 feature("move_closer", (far - away[cell(x, y)]) / 8)
             feature("move_healing", (info.get("healing") or 0) / 8)
             company(u, x, y, info)
+            for name, hexes in useful:
+                feature(name, (x, y) in hexes)
+                closest = [min(distance(*h, *g) for g in hexes) for h in (here, (x, y))]
+                feature(name + "_closer", (closest[0] - closest[1]) / 8)
+            if named_way:
+                gain = named_way.get(here, 999) - named_way.get((x, y), 999)
+                feature("move_named_closer", max(-2, min(2, gain / max(s["max_moves"], 1))))
+                feature("move_named_arrives", (x, y) in named[u["id"]])
             if u["id"] in ways:
                 way = ways[u["id"]]
                 gain = way.get(here, 999) - way.get((x, y), 999)

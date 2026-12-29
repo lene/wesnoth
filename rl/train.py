@@ -38,6 +38,7 @@ from wesnoth_rl import Game, GameError
 from wesnoth_rl.game import EASIER
 from wesnoth_rl.encode import PLANE, Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
+from wesnoth_rl.notebook import Notebook
 from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
@@ -76,19 +77,25 @@ def with_difficulty(scenario, default=None):
 
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
-    None, or the directory for starts of later scenarios and the scenarios that need them."""
+    None, or the directory for starts of later scenarios and the scenarios that need them. The last three are optional:
+    whether credit fades per turn, (directory with the notebooks, whether the bot may read them in this game), and the
+    reward for each item that our units take."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *per_turn = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
+    per_turn, notebook, finds = (*more, *(False, None, 0)[len(more):])
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, purchases, turns, seconds = [], Progress(), [], [], [], time.monotonic()
     policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
     row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     key, difficulty = with_difficulty(scenario, difficulty)
+    notes = Notebook(notebook and Path(notebook[0]) / f"{scenario}.json") if notebook or finds else None
     try:
-        with Game(*key.split("/"), ease=ease, start=start, difficulty=difficulty) as game:
+        with Game(*key.split("/"), ease=ease, start=start, difficulty=difficulty, notebook=notes) as game:
             while (request := game.next_request()) is not None:
-                potential = weight * progress(request["state"] if request["t"] == "choice" else request, game)
+                if notes and not (notebook and notebook[1]):  # as in a scenario that is new to the bot, but it takes notes
+                    (request["state"] if request["t"] == "choice" else request).pop("notebook")
+                potential = weight * progress(request["state"] if request["t"] == "choice" else request, game) + finds * (notes.taken if notes else 0)
                 action = policy(request, game)
                 game.reply(action)
                 if len(record) > len(potentials):
@@ -97,6 +104,10 @@ def play(job):
                     purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall", "menu"))
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
+            if notes:
+                row["items"] = notes.taken
+                if notebook:
+                    notes.save()
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
                 following = game.key + scenario[len(key):]
                 if following in starts[1]:
@@ -107,7 +118,7 @@ def play(job):
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases, turns if any(per_turn) else None)
+    advantages, returns = credit(values, potentials, (1.0 if row["result"] == "victory" else -1.0) + finds * row.get("items", 0), purchases, turns if per_turn else None)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
 
 
@@ -389,7 +400,8 @@ def summarize(rows):
         n = max(len(done), 1)
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
-                                                                            "decisions")}}
+                                                                            "decisions")},
+                         **({"items": round(sum(r["items"] for r in done) / n, 2)} if done and "items" in done[0] else {})}
     return out
 
 
@@ -468,6 +480,12 @@ def main():
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")
+    parser.add_argument("--notebooks", type=Path, metavar="DIRECTORY", help="the bot remembers there what it saw of each "
+                        "scenario in earlier games: the map, items and who tried them")
+    parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for each item our units take, where a win "
+                        "and a loss are 2 apart")
+    parser.add_argument("--without-notebook", type=float, default=0.3, metavar="SHARE", help="of the practice games, in "
+                        "which the bot has to do without, as in a new scenario")
     parser.add_argument("--difficulty", type=int, help="from 1, the first in the campaign menu; default: NORMAL. Kept "
                                                        "starts have the difficulty of the game they come from")
     parser.add_argument("--play-at", metavar="PLACE", help="s3://bucket/some/name or a directory where player.py gets its orders")
@@ -489,7 +507,8 @@ def main():
     if args.evaluate:
         path = str(args.generation or latest)
         jobs = [(path, 0, s, -1 - n, args.best, False, 0, args.ease if with_difficulty(s)[0] in EASIER else 0,
-                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0) for n in range(args.evaluate) for s in args.scenarios]
+                 args.difficulty, start_of(s, random.Random(n)), None, args.leader_out > 0, args.buy_well > 0,
+                 False, args.notebooks and (str(args.notebooks), True)) for n in range(args.evaluate) for s in args.scenarios]
         for scenario, numbers in summarize([r for r, _ in play_many(pool, jobs)]).items():
             print(scenario, json.dumps(numbers), "win rate 95% interval", interval(numbers["won"], numbers["games"]))
         return
@@ -534,7 +553,8 @@ def main():
         share = share_games(args.games, wins, args.more)
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
-                 rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn)
+                 rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
         rng.shuffle(jobs)
         return jobs

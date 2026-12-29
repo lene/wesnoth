@@ -67,12 +67,24 @@ local function send_type(id)
 	send(r)
 end
 
+-- Whether an item that we sent is no longer there, because a unit has just taken it.
+local function item_gone(map)
+	for _, known in ipairs(map.items) do
+		local there = false
+		for _, item in ipairs(wesnoth.interface.get_items(known[1], known[2])) do
+			there = there or (item.image or item.halo) == known[3]
+		end
+		if not there then return true end
+	end
+	return false
+end
+
 -- Sends the context that has changed and returns the state itself.
 local function prepare_state(side, without_actions)
 	if sent.side ~= side then sent = { side = side, units = {}, recruit = {}, map_no = 0 } end
 	local s = wesnoth.sides[side]
 	local map_key = wesnoth.current.map.data .. (s.shroud and s.shroud_data or "")
-	if map_key ~= sent.map_key or sent.map_turn ~= wesnoth.current.turn then
+	if map_key ~= sent.map_key or sent.map_turn ~= wesnoth.current.turn or item_gone(sent.map) then
 		local map = observe.map(side)
 		sent.map_key, sent.map_turn = map_key, wesnoth.current.turn
 		local text = json(map)

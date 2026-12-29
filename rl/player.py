@@ -47,6 +47,8 @@ class Round:
             job[0], job[1] = str(network), number
             job[9] = job[9] and starts[job[9]]
             job[10] = job[10] and (self.won, job[10][1])
+            if len(job) > 14 and job[14]:  # the notebooks stay on this machine; a new one starts with empty ones
+                job[14] = str(directory / "notebooks"), job[14][1]
             jobs[i] = tuple(job)
         by_length = {id(job): i for i, job in jobs.items()}
         self.waiting.extend((by_length[id(job)], job) for job in train.longest_first(jobs.values(), seconds))

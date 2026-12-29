@@ -22,6 +22,7 @@ from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
 from wesnoth_rl.learned_policy import LearnedPolicy, waiting, wasteful  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
+from wesnoth_rl.notebook import Notebook, named_places  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
 
 
@@ -394,8 +395,8 @@ class MemoryTest(unittest.TestCase):
 
     def look(self, turn, enemies, fog):
         """An observation on a map of 3 x 1 hexes; `fog` has a 1 for each hex out of sight."""
-        units = [{"id": i, "x": x, "y": 1, "enemy": True, "leader": i == "Boss"} for i, x in enemies.items()]
-        return {"turn": turn, "units": units, "fog": [fog], "goals": self.GOALS}
+        units = [{"id": i, "x": x, "y": 1, "side": 2, "enemy": True, "leader": i == "Boss"} for i, x in enemies.items()]
+        return {"turn": turn, "side": 1, "units": units, "fog": [fog], "goals": self.GOALS}
 
     def test_enemies_out_of_sight(self):
         memory = Memory()
@@ -429,6 +430,89 @@ class MemoryTest(unittest.TestCase):
                 if action[0] == "move":
                     gain = distance(hero["x"], hero["y"], foe["x"], foe["y"]) - distance(*action[3:], foe["x"], foe["y"])
                     self.assertAlmostEqual(value, gain / 8)
+
+
+class NotebookTest(unittest.TestCase):
+    TYPES = {"Gg": {}, "Vi": {"village": True, "healing": 8}}
+
+    def board(self, terrain, items=(), labels=()):
+        return {"w": len(terrain), "h": 1, "terrain": [terrain], "types": self.TYPES, "items": items, "labels": labels}
+
+    def look(self, **units):
+        return {"side": 1, "units": [{"id": i, "name": i, "side": 1, "x": x, "y": 1} for i, x in units.items()]}
+
+    def test_who_has_tried_an_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Campaign" / "scenario@3.json"
+            chest = [[2, 1, "items/chest.png"], [3, 1, "scenery/signpost.png"]]
+            notes = Notebook(path)
+            self.assertEqual(notes.look(self.look(Ann=1, Bob=3), self.board(["Gg", "Gg", "Vi"], chest))["items"],
+                             {(2, 1): {"tried": set(), "worked": set()}})
+            notes.look(self.look(Ann=2, Bob=3), self.board(["Gg", "Gg", "Vi"], chest))  # it stays there: not for Ann
+            notes.look(self.look(Ann=1, Bob=2), self.board(["Gg", "Gg", "Vi"]))
+            self.assertEqual(notes.look(self.look(Ann=2, Bob=1), self.board(["Gg", "Gg", "Vi"]))["items"], {})
+            notes.save()
+            known = Notebook(path).look(self.look(Ann=1), self.board(["Gg", "", ""]))
+            self.assertEqual(known["games"], 1)
+            self.assertEqual(known["terrain"], {(2, 1): "Gg", (3, 1): "Vi"})
+            self.assertEqual(known["items"], {(2, 1): {"tried": {"Ann", "Bob"}, "worked": {"Bob"}}})
+
+    def test_two_games_at_the_same_time_both_add_to_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one, two = Notebook(Path(tmp) / "a.json"), Notebook(Path(tmp) / "a.json")
+            one.look(self.look(Ann=1), self.board(["Gg", "Gg", ""]))
+            two.look(self.look(Ann=1), self.board(["Gg", "", "Vi"]))
+            one.save(), two.save()
+            both = Notebook(Path(tmp) / "a.json")
+            self.assertEqual((both.games, len(both.terrain)), (2, 3))
+
+    def test_a_label_with_the_name_of_a_unit(self):
+        labels = [[1, 1, "Ann\u2019s farm"], [3, 1, "Annville"]]
+        self.assertEqual(named_places(self.look(Ann=3, Bob=3), self.board(["Gg"] * 3, (), labels)), {"Ann": [(1, 1)]})
+        mace = [[2, 1, "items/mace.png"]]  # next to the label
+        self.assertEqual(named_places(self.look(Ann=3), self.board(["Gg"] * 3, mace, labels)), {"Ann": [(2, 1)]})
+        self.assertEqual(named_places(self.look(Ann=3), self.board(["Gg"] * 3, mace, labels), {("Ann", 2, 1)}), {})
+
+    def test_the_way_to_the_mace(self):
+        """In Liberty 2, a label leads Baldras to a mace that only he can take. The next game knows that he can."""
+        def names(position, feature, actions):
+            return {actions[i][1:3] for i in np.flatnonzero(position.features[:, FEATURE[feature]] > 0)}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Notebook(Path(tmp) / "a.json")
+            with Game("Liberty", "02_Civil_Disobedience", notebook=notes) as game:
+                for _ in range(200):
+                    request = game.next_request()
+                    if request["t"] == "choice":
+                        game.reply(1)
+                        continue
+                    if not request["named_places"]:
+                        break
+                    self.assertEqual(request["named_places"], {"Baldras": [(31, 14)]})
+                    position, actions = encode(request, game)
+                    closer = position.features[:, FEATURE["move_named_closer"]]
+                    game.reply(actions[closer.argmax()] if closer.max() > 0 else ("end",))
+                self.assertEqual(notes.items[31, 14], {"image": "items/mace.png", "tried": {"Baldras"}, "worked": {"Baldras"}})
+            notes.save()
+            with Game("Liberty", "02_Civil_Disobedience", notebook=Notebook(Path(tmp) / "a.json")) as game:
+                while (request := game.next_request())["t"] == "choice":
+                    game.reply(1)
+                position, actions = encode(request, game)
+                baldras = next(u for u in request["units"] if u["id"] == "Baldras")
+                self.assertEqual(names(position, "move_item_worked_closer", actions), {(baldras["x"], baldras["y"])})
+                self.assertEqual(position.planes[(PLANE["item_worked"], *cell(31, 14))], 1)
+
+    def test_the_network_sees_the_map_of_earlier_games(self):
+        with Game("RL_Test", "rl_tiny") as game:
+            request, whole = game.next_request(), game.map
+            notes = Notebook()
+            notes.look(request, whole)
+            code = whole["terrain"][0][0]
+            game.map = {**whole, "terrain": [["", *whole["terrain"][0][1:]], *whole["terrain"][1:]]}
+            blank, _ = encode(request, game)
+            known, _ = encode({**request, "notebook": notes.look(request, game.map)}, game)
+            seen = [[p.planes[(PLANE[n], *cell(1, 1))] for n in ("unknown", "remembered", "castle")] for p in (blank, known)]
+            self.assertEqual(seen, [[1, 0, 0], [1, 1, bool(whole["types"][code].get("castle"))]])
 
 
 class ErrandInGameTest(unittest.TestCase):

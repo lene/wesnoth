@@ -6,6 +6,7 @@ FORGET = 5  # turns until an enemy that has left the place where it was seen say
 class Memory:
     def __init__(self):
         self.seen = {}  # id: {"x", "y", "turn", "leader", "goal"}
+        self.visited = set()  # (unit id, x, y) of own units, wherever one has been when we could act
 
     def died(self, unit):
         """The side saw this unit die."""
@@ -17,6 +18,8 @@ class Memory:
         turn, fog, out = request["turn"], request.get("fog"), []
         targets = {i for g in request["goals"] if g["win"] and g["type"] == "defeat" for i in g.get("units", [])}
         for u in request["units"]:
+            if u["side"] == request["side"]:
+                self.visited.add((u["id"], u["x"], u["y"]))
             self.seen.pop(u["id"], None)
             if u["enemy"]:
                 self.seen[u["id"]] = {"x": u["x"], "y": u["y"], "turn": turn, "leader": bool(u["leader"]),

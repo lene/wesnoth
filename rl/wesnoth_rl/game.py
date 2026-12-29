@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .goals import current_goals
 from .memory import Memory
+from .notebook import named_places
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ADDONS = ROOT / "rl" / "addon"
@@ -154,17 +155,18 @@ class Game:
 
     def __init__(self, campaign, scenario, mode="policy", *, exe=None, gui=False, delay_ms=0,
                  audit=False, replay_to=None, timeout=60, on_message=None, ease=0, start=None,
-                 difficulty=None):
+                 difficulty=None, notebook=None):
         """`ease`: from 0, the real start, to 100, the start closest to the goal. Only for scenarios in EASIER.
         `start`: a file from save_start() of an earlier game that won the scenario before this one.
         `difficulty`: from 1, the first one in the campaign menu. None is what Wesnoth calls "NORMAL", also in campaigns
         without that difficulty: there it is whatever their files do when no other difficulty is set. In Two Brothers
-        that is the same as 2, "Challenging". With `start`, the difficulty is that of the earlier game."""
+        that is the same as 2, "Challenging". With `start`, the difficulty is that of the earlier game.
+        `notebook`: a Notebook of this scenario. It is up to the caller to save it after the game."""
         self.key = f"{campaign}/{scenario}"
         self.mode, self.gui, self.timeout = mode, gui, timeout
         self.replay_to, self.on_message = replay_to, on_message
         self.map, self.unit_stats, self.recruit_stats = None, {}, {}
-        self.memory = Memory()
+        self.memory, self.notebook = Memory(), notebook
         self.start = self.result = self.last_result = self.replay = None
         self.heard = set()  # every word of the story so far, also from the scenarios before this one
         self._buffer, self._waiting = b"", False
@@ -268,6 +270,9 @@ class Game:
                 seen = message if message["t"] == "obs" else message["state"]
                 seen["goals"] = current_goals(self.key, seen, self.map, self.unit_stats)
                 seen["out_of_sight"] = self.memory.recall(seen)
+                seen["named_places"] = named_places(seen, self.map, self.memory.visited)
+                if self.notebook:
+                    seen["notebook"] = self.notebook.look(seen, self.map)
                 return message
         return None
 
@@ -300,7 +305,7 @@ class Game:
         if self.result["next"] in ("", "null"):
             return False
         self.key = f"{self.key.split('/')[0]}/{self.result['next']}"
-        self.map, self.unit_stats, self.recruit_stats, self.memory = None, {}, {}, Memory()
+        self.map, self.unit_stats, self.recruit_stats, self.memory, self.notebook = None, {}, {}, Memory(), None
         self.start = self.result = self.last_result = self.replay = None
         return True
 
