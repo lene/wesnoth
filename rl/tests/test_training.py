@@ -12,7 +12,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from train import (DISCOUNT, Learners, PORTIONS, carries_over, credit, drop_old_starts, find_starts, learn, longest_first,  # noqa: E402
-                   next_level, pack, play, recent_wins, share_games, size_of, start_worker, starts, unpack, with_difficulty)  # noqa: E402
+                   next_level, pack, play, recent_wins, share_games, size_of, start_worker, starts, unpack, weigh_games, with_difficulty)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
@@ -331,7 +331,7 @@ class LearnTest(unittest.TestCase):
     def test_several_processes_learn_the_same_as_one(self):
         old, record = positions("RL_Test/rl_tiny", 40)
         args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=3, batch=16)
-        steps = [(pack(r[1]), r[2], r[3], i % 5 - 2.0, i % 3 - 1.0) for i, r in enumerate(record)]
+        steps = [(pack(r[1]), r[2], r[3], i % 5 - 2.0, i % 3 - 1.0, i % 2 + 0.5) for i, r in enumerate(record)]
         results = []
         with ProcessPoolExecutor(3, initializer=start_worker) as pool:
             learners = Learners(pool, tries=1)
@@ -542,6 +542,17 @@ class CreditTest(unittest.TestCase):
         self.assertGreater(advantages[1], 0.5)
         self.assertLess(advantages[2], 0.01)
         np.testing.assert_allclose(returns, credit([0.0] * 100, [0.0] * 100, 1.0)[0], atol=1e-6)
+
+    def test_credit_per_turn_does_not_depend_on_the_number_of_decisions(self):
+        few, _ = credit([0.0] * 4, [0.0] * 4, 1.0, turns=[1, 2, 3, 4])
+        many, _ = credit([0.0] * 40, [0.0] * 40, 1.0, turns=[1 + i // 10 for i in range(40)])
+        np.testing.assert_allclose(many[::10], few, atol=1e-6)
+        np.testing.assert_allclose(many[9::10], few, atol=1e-6)
+        np.testing.assert_allclose(few, [(0.967 * 0.8) ** n for n in (3, 2, 1, 0)], atol=1e-6)
+
+    def test_every_game_can_count_the_same(self):
+        weighed = weigh_games([[("a",)] * 30, [], [("b",)] * 10])
+        self.assertEqual([len(weighed), weighed[0], weighed[-1]], [40, ("a", 20 / 30), ("b", 2.0)])
 
 
 if __name__ == "__main__":

@@ -42,6 +42,8 @@ from wesnoth_rl.network import Network, collate, load, save
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
+TURN_DISCOUNT, TURN_TRACE, TURN_PURCHASE_TRACE = 0.967, 0.8, 0.95  # with --credit-per-turn. A turn has about 17 decisions, so
+# only the trace differs much from the above: decisions of the last five turns share the credit, instead of the last one
 PORTIONS = (2, 4, 8, 16, 32)  # how many decisions a process may learn from at a time: Learners finds the fastest
 _loaded = (None, None)  # each process keeps the network it used last
 _learning = (None, None, None)  # and the one it learns with: (directory, step, network)
@@ -76,10 +78,10 @@ def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
     None, or the directory for starts of later scenarios and the scenarios that need them."""
     global _loaded
-    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well = job
+    path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *per_turn = job
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
-    record, progress, potentials, purchases, seconds = [], Progress(), [], [], time.monotonic()
+    record, progress, potentials, purchases, turns, seconds = [], Progress(), [], [], [], time.monotonic()
     policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
     row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
     key, difficulty = with_difficulty(scenario, difficulty)
@@ -91,6 +93,7 @@ def play(job):
                 game.reply(action)
                 if len(record) > len(potentials):
                     potentials.append(potential)
+                    turns.append((request["state"] if request["t"] == "choice" else request)["turn"])
                     purchases.append(request["t"] != "choice" and action[0] in ("recruit", "recall", "menu"))
                     record[-1] = (pack(record[-1][1]), *record[-1][2:]) if learn else record[-1][1:]
             row.update({k: game.result[k] for k in ("result", "turn", "lost", "killed", "levelups")})
@@ -104,22 +107,27 @@ def play(job):
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases)
+    advantages, returns = credit(values, potentials, 1.0 if row["result"] == "victory" else -1.0, purchases, turns if any(per_turn) else None)
     return row, [(*r[:3], a, g) for r, a, g in zip(record, advantages, returns)]
 
 
-def credit(values, potentials, outcome, purchases=()):
+def credit(values, potentials, outcome, purchases=(), turns=None):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
     the value estimate. The reward is the outcome at the end, plus the change in progress at each step.
-    `purchases` says for each decision whether it bought a unit."""
+    `purchases` says for each decision whether it bought a unit. With `turns`, the turn of each decision, credit fades
+    from turn to turn instead of from decision to decision."""
     n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
     judged = np.zeros(n, np.float32)
     for t in reversed(range(n)):
         last = t == n - 1
-        reward = (outcome if last else DISCOUNT * potentials[t + 1]) - potentials[t]
-        surprise = reward + (0 if last else DISCOUNT * values[t + 1]) - values[t]
-        running = surprise + (0 if last else DISCOUNT * TRACE * running)
-        patient = surprise + (0 if last else DISCOUNT * PURCHASE_TRACE * patient)
+        discount, trace, purchase_trace = DISCOUNT, TRACE, PURCHASE_TRACE
+        if turns and not last:
+            passed = max(turns[t + 1] - turns[t], 0)
+            discount, trace, purchase_trace = TURN_DISCOUNT ** passed, TURN_TRACE ** passed, TURN_PURCHASE_TRACE ** passed
+        reward = (outcome if last else discount * potentials[t + 1]) - potentials[t]
+        surprise = reward + (0 if last else discount * values[t + 1]) - values[t]
+        running = surprise + (0 if last else discount * trace * running)
+        patient = surprise + (0 if last else discount * purchase_trace * patient)
         advantages[t], judged[t] = running, patient if len(purchases) and purchases[t] else running
     return judged, advantages + np.array(values, np.float32)
 
@@ -136,19 +144,20 @@ def prepare(steps):
     batch = collate([unpack(s[0]) for s in steps])
     for i, name in enumerate(("chosen", "before", "advantage", "target"), 1):
         batch[name] = torch.tensor([s[i] for s in steps], dtype=torch.int64 if i == 1 else torch.float32)
+    batch["weight"] = torch.tensor([s[5] if len(s) > 5 else 1.0 for s in steps])
     return batch
 
 
 def add_up(network, batch, args):
     """Adds the gradient of the loss to those of the parameters."""
-    chosen, before, advantage, target = (batch[k] for k in ("chosen", "before", "advantage", "target"))
+    chosen, before, advantage, target, weight = (batch[k] for k in ("chosen", "before", "advantage", "target", "weight"))
     logp, value = network(batch)
     counts = torch.bincount(batch["owner"], minlength=len(chosen))
     now = logp[torch.cumsum(counts, 0) - counts + chosen]
     ratio = torch.exp(now - before)
-    gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).sum()
-    error = torch.nn.functional.mse_loss(value, target, reduction="sum")
-    entropy = -(logp.exp() * logp).sum()
+    gain = (weight * torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage)).sum()
+    error = (weight * (value - target) ** 2).sum()
+    entropy = -(weight[batch["owner"]] * logp.exp() * logp).sum()
     (-gain + args.value_weight * error - args.entropy * entropy).backward()
     return {"value_error": error.detach(), "entropy": entropy.detach(), "drift": (before - now).detach().sum()}
 
@@ -273,10 +282,12 @@ class GraphicsCard:
 
 def learn(network, optimizer, steps, args, learners=None):
     """Several passes over the decisions of this round. Returns averages for the log. With Learners, several processes
-    share the work: on processors, that is faster than one process with many threads."""
-    advantages = np.array([s[3] for s in steps])
-    mean, spread = advantages.mean(), advantages.std() + 1e-6
-    steps = [(*s[:3], (s[3] - mean) / spread, s[4]) for s in steps]
+    share the work: on processors, that is faster than one process with many threads. A decision can have a weight as its
+    last element, 1 on average."""
+    advantages, weights = np.array([s[3] for s in steps]), np.array([s[5] if len(s) > 5 else 1.0 for s in steps])
+    mean = np.average(advantages, weights=weights)
+    spread = np.average((advantages - mean) ** 2, weights=weights) ** 0.5 + 1e-6
+    steps = [(*s[:3], (s[3] - mean) / spread, *s[4:]) for s in steps]
     totals, seen = Counter(), 0
     parameters = list(network.parameters())
     for _ in range(args.passes):
@@ -297,6 +308,13 @@ def learn(network, optimizer, steps, args, learners=None):
         if drift > 0.05:  # the policy has moved far from the one that played: stop reusing these games
             break
     return {k: round(v / seen, 4) for k, v in totals.items()}
+
+
+def weigh_games(games):
+    """The decisions of all games, with weights that let every game count the same."""
+    games = [g for g in games if g]
+    average = sum(map(len, games)) / max(len(games), 1)
+    return [(*s, average / len(game)) for game in games for s in game]
 
 
 def carries_over(scenario, ease):
@@ -427,6 +445,9 @@ def main():
     parser.add_argument("--rate", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--passes", type=int, default=4, help="how often each round's decisions are used")
     parser.add_argument("--batch", type=int, default=256)
+    parser.add_argument("--weigh-games", action="store_true", help="every game counts the same, instead of every decision")
+    parser.add_argument("--credit-per-turn", action="store_true",
+                        help="credit for what happens later fades from turn to turn, not from decision to decision")
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--entropy", type=float, default=0.01, help="reward for staying undecided, so it keeps exploring")
     parser.add_argument("--value-weight", type=float, default=0.5)
@@ -513,7 +534,7 @@ def main():
         share = share_games(args.games, wins, args.more)
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
-                 rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
+                 rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
         rng.shuffle(jobs)
         return jobs
@@ -545,7 +566,7 @@ def main():
             took = [r["seconds"] for r, _ in results if r["scenario"] == s and "seconds" in r]
             seconds[s] = statistics.mean(took) if took else seconds.get(s, math.inf)
         played = time.monotonic()
-        steps = [s for _, game in results for s in game]
+        steps = weigh_games([game for _, game in results]) if args.weigh_games else [s for _, game in results for s in game]
         decisions += len(steps)
         row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
