@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -70,6 +71,21 @@ class WorkerTest(unittest.TestCase):
 
     def clear_disk(self, name):
         shutil.rmtree(self.worker.REPOSITORY / "rl" / "out" / name)
+
+    def test_plays_for_another_computer(self):
+        self.start("t0", ["--workers", "2", "--wait", "0.5"])
+        run = json.loads(self.get("run.json"))
+        self.s3.put_object(Bucket="test-bucket", Key="run.json", Body=json.dumps({**run, "program": "player.py"}))
+        out = Path(tempfile.mkdtemp())
+        learner = subprocess.Popen([sys.executable, "train.py", str(out), "--rounds", "2", "--play-at", "s3://test-bucket/runs/t0", *FAST],
+                                   cwd=self.worker.REPOSITORY / "rl")
+        self.addCleanup(learner.kill)
+        self.run_worker()
+        self.assertEqual(learner.wait(60), 0)
+        self.assertEqual(self.wanted(), 0)
+        self.assertEqual(self.get("runs/t0/attempts"), b"0")
+        self.assertEqual(self.get("runs/t0/machine.log"), b"the log")
+        self.assertEqual(len((out / "log.jsonl").read_text().splitlines()), 2)
 
     def test_finishes_and_continues_on_an_empty_machine(self):
         self.start("t1", ["--rounds", "1", *FAST])

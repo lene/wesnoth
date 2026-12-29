@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs on the training machine: continues the training named in run.json and copies its progress to the bucket.
+"""Runs on the training machine: continues the training named in run.json and copies its progress to the bucket, or plays the
+games for another computer that learns ("program": "player.py" in run.json).
 
 The Auto Scaling group replaces the machine whenever it disappears, so this program has to stop the group itself:
 when training is finished, after MAX_ATTEMPTS starts in a row without a finished round, or if no end date is set.
@@ -154,9 +155,22 @@ class Progress:
         return new
 
 
+def copy_log(bucket, name):
+    if LOG.exists():
+        bucket.write(f"runs/{name}/machine.log", LOG.read_bytes()[-200_000:])
+
+
 def train(bucket, run, wait=10):
     """Returns why training ended: "finished", or None after a crash."""
     name = run["name"]
+    if run.get("program") == "player.py":  # another computer learns; this one plays for it and keeps nothing itself
+        process = subprocess.Popen([sys.executable, "player.py", f"s3://{BUCKET}/runs/{name}", *run["arguments"]], cwd=REPOSITORY / "rl")
+        while (ended := process.poll()) is None:
+            copy_log(bucket, name)
+            time.sleep(6 * wait)
+        copy_log(bucket, name)
+        say(f"player.py ended with code {ended}")
+        return "finished" if ended == 0 else None
     directory = REPOSITORY / "rl" / "out" / name
     progress = Progress(bucket, name, directory)
     progress.load()
@@ -169,8 +183,8 @@ def train(bucket, run, wait=10):
             # The first save of a fresh run is the untrained network, which is no progress yet.
             if (directory / "log.jsonl").exists():
                 bucket.write(f"runs/{name}/attempts", b"0")
-        if LOG.exists() and time.monotonic() - logged > 60 or ended is not None and LOG.exists():
-            bucket.write(f"runs/{name}/machine.log", LOG.read_bytes()[-200_000:])
+        if time.monotonic() - logged > 60 or ended is not None:
+            copy_log(bucket, name)
             logged = time.monotonic()
         if ended is not None:
             say(f"train.py ended with code {ended} after {rounds} saves")

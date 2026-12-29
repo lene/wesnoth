@@ -8,10 +8,13 @@ export DEBIAN_FRONTEND=noninteractive HOME=/root
 say "start $(uname -m) $(nproc) $(uname -r)"
 apt-get update && apt-get install -y git python3-venv ubuntu-drivers-common || fail packages
 git clone --depth 1 --branch @BRANCH@ https://github.com/lene/wesnoth /opt/wesnoth || fail clone
-driver=580-server-open  # 620 did not find the T4 of a g4dn (2026-12)
+driver=580-server-open
 say "driver $driver"
 apt-get install -y "linux-modules-nvidia-$driver-$(uname -r)" "nvidia-headless-no-dkms-$driver" "nvidia-utils-${driver%-open}" \
     || apt-get install -y "linux-headers-$(uname -r)" "nvidia-headless-$driver" "nvidia-utils-${driver%-open}" || fail driver
+# The free driver that comes with the kernel has taken the card already.
+for card in /sys/bus/pci/drivers/nouveau/0000:*; do [ -e "$card" ] && basename "$card" > /sys/bus/pci/drivers/nouveau/unbind; done
+modprobe -r nouveau
 modprobe nvidia && modprobe nvidia-uvm; nvidia-smi || { lspci | grep -i nvidia; dmesg | grep -i -A3 nvrm | tail -20; fail nvidia-smi; }
 say "$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader)"
 python3 -m venv /opt/venv && /opt/venv/bin/pip install -q --no-cache-dir numpy torch || fail pytorch

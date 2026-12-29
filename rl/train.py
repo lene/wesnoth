@@ -8,6 +8,8 @@
                                                                  wins, and new wins add to these starts
   train.py ... --scenarios Two_Brothers/01_Rooting_Out_a_Mage Two_Brothers/01_Rooting_Out_a_Mage@1
                                                                  the same scenario on two difficulties
+  train.py ... --play-at s3://bucket/runs/third                  another computer plays the games, with player.py, while
+                                                                 this one learns, best on a graphics card
 
 Each round, several processes play whole games with the current network, then the network learns from them.
 The directory gets latest.pt (network and optimizer), generation-*.pt every few rounds, and log.jsonl.
@@ -25,12 +27,13 @@ import time
 import uuid
 import zlib
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import torch
 
+import exchange
 from wesnoth_rl import Game, GameError
 from wesnoth_rl.game import EASIER
 from wesnoth_rl.encode import PLANE, Progress
@@ -123,22 +126,31 @@ def credit(values, potentials, outcome, purchases=()):
 
 def gradient(network, steps, args):
     """The gradient of the loss for some decisions, summed over them, and sums for the log."""
-    device = next(network.parameters()).device
     network.zero_grad()
-    batch = collate([unpack(s[0]) for s in steps], device)
-    chosen, before, advantage, target = (
-        torch.tensor([s[i] for s in steps], device=device, dtype=torch.int64 if i == 1 else torch.float32)
-        for i in range(1, 5))
+    numbers = add_up(network, prepare(steps), args)
+    return torch.cat([p.grad.flatten() for p in network.parameters()]), {k: v.item() for k, v in numbers.items()}
+
+
+def prepare(steps):
+    """The input of add_up for some decisions."""
+    batch = collate([unpack(s[0]) for s in steps])
+    for i, name in enumerate(("chosen", "before", "advantage", "target"), 1):
+        batch[name] = torch.tensor([s[i] for s in steps], dtype=torch.int64 if i == 1 else torch.float32)
+    return batch
+
+
+def add_up(network, batch, args):
+    """Adds the gradient of the loss to those of the parameters."""
+    chosen, before, advantage, target = (batch[k] for k in ("chosen", "before", "advantage", "target"))
     logp, value = network(batch)
-    counts = torch.bincount(batch["owner"], minlength=len(steps))
+    counts = torch.bincount(batch["owner"], minlength=len(chosen))
     now = logp[torch.cumsum(counts, 0) - counts + chosen]
     ratio = torch.exp(now - before)
     gain = torch.minimum(ratio * advantage, ratio.clamp(1 - args.clip, 1 + args.clip) * advantage).sum()
     error = torch.nn.functional.mse_loss(value, target, reduction="sum")
     entropy = -(logp.exp() * logp).sum()
     (-gain + args.value_weight * error - args.entropy * entropy).backward()
-    found = torch.cat([p.grad.flatten() for p in network.parameters()])
-    return found, {"value_error": error.item(), "entropy": entropy.item(), "drift": (before - now).sum().item()}
+    return {"value_error": error.detach(), "entropy": entropy.detach(), "drift": (before - now).detach().sum()}
 
 
 def shared_array(path, size, mode="r+"):
@@ -191,6 +203,10 @@ class Learners:
             if all(len(s) >= self.tries for s in self.seconds.values()):
                 self.portion = min(self.seconds, key=lambda n: statistics.median(self.seconds[n]))
 
+    def gradients(self, network, batches, args):
+        """One after the other, because the network changes in between."""
+        return (self.gradient(network, steps, args) for steps in batches)
+
     def gradient(self, network, steps, args):
         """As the function of the same name."""
         started, directory, self.step = time.monotonic(), self.memory.name, self.step + 1
@@ -213,6 +229,34 @@ class Learners:
         return torch.from_numpy(found), numbers
 
 
+class GraphicsCard:
+    """Learns on a graphics card, while a few processes prepare the next decisions for it."""
+    portion = 32  # the fastest on an RTX 4060 with 8 GB
+
+    def __init__(self, processes):
+        self.processes = processes
+
+    def gradients(self, network, batches, args):
+        portions, ends = [], set()
+        for steps in batches:
+            ordered = sorted(steps, key=lambda s: size_of(s[0]))
+            portions += [ordered[i:i + self.portion] for i in range(0, len(ordered), self.portion)]
+            ends.add(len(portions) - 1)
+        device = next(network.parameters()).device
+        ready = torch.utils.data.DataLoader(portions, batch_size=None, collate_fn=prepare, num_workers=self.processes,
+                                            pin_memory=device.type == "cuda", timeout=600 if self.processes else 0,
+                                            prefetch_factor=4 if self.processes else None,
+                                            multiprocessing_context="fork" if self.processes else None)
+        totals = Counter()
+        network.zero_grad()
+        for i, batch in enumerate(ready):
+            totals.update(add_up(network, {k: v.to(device, non_blocking=True) for k, v in batch.items()}, args))
+            if i in ends:
+                yield torch.cat([p.grad.flatten() for p in network.parameters()]), {k: v.item() for k, v in totals.items()}
+                totals = Counter()
+                network.zero_grad()
+
+
 def learn(network, optimizer, steps, args, learners=None):
     """Several passes over the decisions of this round. Returns averages for the log. With Learners, several processes
     share the work: on processors, that is faster than one process with many threads."""
@@ -223,9 +267,9 @@ def learn(network, optimizer, steps, args, learners=None):
     parameters = list(network.parameters())
     for _ in range(args.passes):
         random.shuffle(steps)
-        for start in range(0, len(steps), args.batch):
-            part = steps[start:start + args.batch]
-            found, numbers = learners.gradient(network, part, args) if learners else gradient(network, part, args)
+        batches = [steps[start:start + args.batch] for start in range(0, len(steps), args.batch)]
+        for part, (found, numbers) in zip(batches, learners.gradients(network, batches, args) if learners else
+                                          (gradient(network, part, args) for part in batches)):
             whole = found / len(part)
             position = 0
             for p in parameters:
@@ -333,11 +377,14 @@ def longest_first(jobs, seconds):
 
 
 def play_many(pool, jobs):
-    results = list(pool.map(play, jobs))
+    return without_failures(list(pool.map(play, jobs)))
+
+
+def without_failures(results):
     failed = [r["error"] for r, _ in results if r["result"] == "failed"]
     for error in failed:
         print("game failed:", error, flush=True)
-    if len(failed) > len(jobs) / 10:
+    if len(failed) > len(results) / 10:
         raise SystemExit("too many games failed")
     return results
 
@@ -388,6 +435,10 @@ def main():
                                                     "begin as if there had been nothing before")
     parser.add_argument("--difficulty", type=int, help="from 1, the first in the campaign menu; default: NORMAL. Kept "
                                                        "starts have the difficulty of the game they come from")
+    parser.add_argument("--play-at", metavar="PLACE", help="s3://bucket/some/name or a directory where player.py gets its orders")
+    parser.add_argument("--ahead", type=int, default=2, metavar="ROUNDS",
+                        help="with --play-at: how many rounds are ordered at a time. 1: the players wait until this "
+                             "computer has learned. 2: they go on, with a network that is one round old")
     parser.add_argument("--evaluate", type=int, metavar="GAMES", help="only play this many games per scenario")
     parser.add_argument("--best", action="store_true", help="with --evaluate: always take the most likely action")
     parser.add_argument("--generation", type=Path, help="with --evaluate: this file instead of the latest")
@@ -442,18 +493,41 @@ def main():
         save(latest, network, optimizer=optimizer.state_dict(), round=0, decisions=0, levels=levels)
     print(f"{sum(p.numel() for p in network.parameters()):,} parameters, {device}, starting after round {done}", flush=True)
 
-    learners, seconds = Learners(pool) if device == "cpu" else None, {}
+    def jobs_of(number):
+        """The games of a round, planned with what is known now."""
+        rng = random.Random(args.seed * 1_000_003 + number)
+        share = share_games(args.games, wins, args.more)
+        jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
+                 start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
+                 rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
+                for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
+        rng.shuffle(jobs)
+        return jobs
+
+    def order_rounds(last):
+        for number in range(done + 1, min(last, args.rounds) + 1):
+            if not elsewhere.ordered(number):
+                elsewhere.order(number, jobs_of(number), latest)
+
+    network.whole_maps = device == "cuda"
+    learners = Learners(pool) if device == "cpu" else GraphicsCard(max(args.workers - 2, 1))
+    seconds, elsewhere = {}, None
+    if args.play_at:
+        elsewhere = exchange.Elsewhere(exchange.open_store(args.play_at), pool, args.starts)
+        elsewhere.finished(False)
+        order_rounds(done + args.ahead)
+        collector = ThreadPoolExecutor(1)
+        coming = collector.submit(elsewhere.collect, done + 1)
     for number in range(done + 1, args.rounds + 1):
         random.seed(args.seed * 1_000_003 + number)
         carried = find_starts(args.starts, args.scenarios)
         started = time.monotonic()
-        share = share_games(args.games, wins, args.more)
-        jobs = [(str(latest), number, s, random.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
-                 start_of(s, random) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
-                 random.random() < args.leader_out, random.random() < args.buy_well and s in (args.buy_well_in or args.scenarios))
-                for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], random)]
-        random.shuffle(jobs)
-        results = play_many(pool, longest_first(jobs, seconds))
+        if elsewhere:  # play_seconds is then the time spent waiting for games
+            results = without_failures(coming.result())
+            if args.ahead > 1 and number < args.rounds:
+                coming = collector.submit(elsewhere.collect, number + 1)
+        else:
+            results = play_many(pool, longest_first(jobs_of(number), seconds))
         for s in args.scenarios:
             took = [r["seconds"] for r, _ in results if r["scenario"] == s and "seconds" in r]
             seconds[s] = statistics.mean(took) if took else seconds.get(s, math.inf)
@@ -476,6 +550,15 @@ def main():
         with open(args.directory / "log.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
         print(json.dumps(row), flush=True)
+        if elsewhere:
+            done = number
+            carried = find_starts(args.starts, args.scenarios)
+            order_rounds(number + args.ahead)
+            elsewhere.forget(number)
+            if args.ahead == 1 and number < args.rounds:
+                coming = collector.submit(elsewhere.collect, number + 1)
+    if elsewhere:
+        elsewhere.finished(True)
 
 
 if __name__ == "__main__":
