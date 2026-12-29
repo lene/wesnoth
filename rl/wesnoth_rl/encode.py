@@ -15,6 +15,7 @@ import numpy as np
 
 from .game import words
 from .hexes import distance, neighbours
+from .notebook import who
 
 DAMAGE_TYPES = ["blade", "pierce", "impact", "fire", "cold", "arcane"]
 KINDS = ["end", "move", "attack", "recruit", "recall", "stop", "choose", "menu"]
@@ -318,7 +319,7 @@ def encode(request, game, banned=()):
     lying = {(x, y) for x, y, image in board.get("items") or () if image.startswith("items/")}  # not signposts and scenery
     for x, y in lying:
         put("item", x, y)
-    present = {u["id"] for u in own}
+    present = {who(u) for u in own}
     for (x, y), item in notebook["items"].items():
         put("item_remembered", x, y, (x, y) not in lying)
         put("item_worked", x, y, bool(item["worked"] & present))
@@ -431,7 +432,7 @@ def encode(request, game, banned=()):
 
     def found(unit):
         """Places that could be worth a visit by this unit, by what a player knows: (feature, hexes)."""
-        name = unit["id"]
+        name = who(unit)
         new = [h for h, i in notebook["items"].items() if name not in i["tried"]]
         worked = [h for h, i in notebook["items"].items() if name in i["worked"]]
         return [(f, set(hexes)) for f, hexes in (("move_item_new", new), ("move_item_worked", worked)) if hexes]

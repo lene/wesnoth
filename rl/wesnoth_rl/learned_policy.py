@@ -4,7 +4,8 @@ from collections import Counter
 
 import torch
 
-from .encode import encode
+from .encode import _way_to, encode
+from .notebook import who
 from .network import collate, load
 
 
@@ -34,24 +35,55 @@ def wasteful(request, game):
                and request["gold"] >= min(cost.values(), default=float("inf")) for x, y in u["reach"] or ()})
 
 
+def straying(request, game, chosen):
+    """For games that explore: the actions that would not bring a unit with something to find out closer to it.
+    Characters go where a label names them. One character (`chosen`, a random number) goes to the items that it has not tried
+    yet in any game, or that worked for it. The fastest ordinary unit goes to what nobody has ever seen of the map."""
+    own = [u for u in request["units"] if u["side"] == request["side"]]
+    characters = sorted((u for u in own if who(u) == u["id"]), key=lambda u: u["id"])
+    ordinary = [u for u in own if who(u) != u["id"] and not u["leader"]]
+    notes, board = request.get("notebook") or {"items": {}, "terrain": {}}, game.map
+    places = {name: list(hexes) for name, hexes in (request.get("named_places") or {}).items()}
+    if characters:
+        u = characters[int(chosen * len(characters))]
+        places.setdefault(u["id"], []).extend(h for h, i in notes["items"].items() if who(u) not in i["tried"] or who(u) in i["worked"])
+    unseen = [(x, y) for y, row in enumerate(board["terrain"], 1) for x, code in enumerate(row, 1)
+              if not code and (x, y) not in notes["terrain"]]
+    if ordinary and unseen:
+        places[max(ordinary, key=lambda u: (game.unit_stats[u["id"]]["max_moves"], u["id"]))["id"]] = unseen
+    avoid = set()
+    for u in own:
+        if u["moves"] <= 0 or not u["reach"] or not places.get(u["id"]):
+            continue
+        way, here = _way_to(places[u["id"]], game.unit_stats[u["id"]]["move_cost"], board), (u["x"], u["y"])
+        far = {tuple(h): way.get(tuple(h), 999) for h in u["reach"] if tuple(h) != here}
+        best = min(far.values(), default=999)
+        if best < way.get(here, 999):
+            avoid |= {("move", *here, *h) for h, d in far.items() if d > best} | {("stop", *here), ("end",)}
+            avoid |= {("attack", *a, n) for a in request["attacks"] if tuple(a[:2]) == here for n in range(1, 10)}
+    return avoid
+
+
 class LearnedPolicy:
     """`best`: always take the action the network likes most, instead of drawing by probability.
     `record`: if given a list, every decision is appended as (request, position, index of the action, log-probability,
     value).
     `leader_out`: a leader who cannot recruit has to leave the keep.
     `buy_well`: no wasteful purchases, and the leader stays until the money is spent.
-    Both only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
+    `explore`: some units have to look at what is new to the bot (see `straying`).
+    They only limit what is picked. The probability recorded is the one among all actions, so that learning compares the
     pick with what the network would have done."""
 
     def __init__(self, network, seed=None, best=False, max_actions_per_turn=100, record=None, leader_out=False,
-                 buy_well=False):
+                 buy_well=False, explore=False):
         self.network = load(network)[0] if isinstance(network, str) else network
         self.network.eval()
         self.rng = random.Random(seed)
         self.random = torch.Generator()
         self.random.manual_seed(self.rng.getrandbits(60))
         self.best, self.max_actions, self.record = best, max_actions_per_turn, record
-        self.leader_out, self.buy_well = leader_out, buy_well
+        self.leader_out, self.buy_well, self.explore = leader_out, buy_well, explore
+        self.chosen = self.rng.random() if explore else 0
         self.turn, self.actions, self.refused, self.last, self.army = None, 0, set(), None, None
 
     @torch.inference_mode()
@@ -69,6 +101,8 @@ class LearnedPolicy:
             self.last = None
             return ("end",)
         avoid = (waiting(request, game) if self.leader_out else set()) | (wasteful(request, game) if self.buy_well else set())
+        if self.explore:
+            avoid |= straying(request, game, self.chosen)
         self.last = self._pick(*encode(request, game, self.refused), request, avoid)
         return self.last
 

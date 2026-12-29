@@ -20,7 +20,7 @@ from wesnoth_rl.game import read_stats  # noqa: E402
 from wesnoth_rl.goals import current_goals  # noqa: E402
 from wesnoth_rl.hexes import distance, neighbours  # noqa: E402
 from wesnoth_rl.recording import encoded_examples, record_game  # noqa: E402
-from wesnoth_rl.learned_policy import LearnedPolicy, waiting, wasteful  # noqa: E402
+from wesnoth_rl.learned_policy import LearnedPolicy, straying, waiting, wasteful  # noqa: E402
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.notebook import Notebook, named_places  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
@@ -439,7 +439,7 @@ class NotebookTest(unittest.TestCase):
         return {"w": len(terrain), "h": 1, "terrain": [terrain], "types": self.TYPES, "items": items, "labels": labels}
 
     def look(self, **units):
-        return {"side": 1, "units": [{"id": i, "name": i, "side": 1, "x": x, "y": 1} for i, x in units.items()]}
+        return {"side": 1, "units": [{"id": i, "name": i, "type": "Mage", "side": 1, "x": x, "y": 1} for i, x in units.items()]}
 
     def test_who_has_tried_an_item(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -501,6 +501,20 @@ class NotebookTest(unittest.TestCase):
                 baldras = next(u for u in request["units"] if u["id"] == "Baldras")
                 self.assertEqual(names(position, "move_item_worked_closer", actions), {(baldras["x"], baldras["y"])})
                 self.assertEqual(position.planes[(PLANE["item_worked"], *cell(31, 14))], 1)
+
+    def test_a_game_that_explores(self):
+        """Baldras has to go to the mace: whatever else he could do is not picked until he can get no closer this turn."""
+        policy = LearnedPolicy(Network(16, 2), seed=3, explore=True)
+        with Game("Liberty", "02_Civil_Disobedience", notebook=Notebook()) as game:
+            taken = False
+            for _ in range(400):
+                if (request := game.next_request()) is None or (taken := game.notebook.taken > 0):
+                    break
+                action = policy(request, game)
+                if request["t"] == "obs":
+                    self.assertNotIn(action, straying(request, game, policy.chosen) - policy.refused)
+                game.reply(action)
+            self.assertTrue(taken)
 
     def test_the_network_sees_the_map_of_earlier_games(self):
         with Game("RL_Test", "rl_tiny") as game:

@@ -78,16 +78,16 @@ def with_difficulty(scenario, default=None):
 def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
     None, or the directory for starts of later scenarios and the scenarios that need them. The last three are optional:
-    whether credit fades per turn, (directory with the notebooks, whether the bot may read them in this game), and the
-    reward for each item that our units take."""
+    whether credit fades per turn, (directory with the notebooks, whether the bot may read them in this game), the
+    reward for each item that our units take, and whether units have to explore."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
-    per_turn, notebook, finds = (*more, *(False, None, 0)[len(more):])
+    per_turn, notebook, finds, explore = (*more, *(False, None, 0, False)[len(more):])
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, purchases, turns, seconds = [], Progress(), [], [], [], time.monotonic()
-    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well)
-    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well}
+    policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well, explore=explore)
+    row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well, "explore": explore}
     key, difficulty = with_difficulty(scenario, difficulty)
     notes = Notebook(notebook and Path(notebook[0]) / f"{scenario}.json") if notebook or finds else None
     try:
@@ -393,10 +393,10 @@ def recent_wins(wins, rows):
 def summarize(rows):
     out = {}
     def kind(r):
-        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"]
-    for scenario, easier, out_there, buy_well in sorted({kind(r) for r in rows}):
-        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well) and r["result"] != "failed"]
-        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "")
+        return r["scenario"], r["ease"] > 0, r["leader_out"], r["buy_well"], r.get("explore", False)
+    for scenario, easier, out_there, buy_well, explore in sorted({kind(r) for r in rows}):
+        done = [r for r in rows if kind(r) == (scenario, easier, out_there, buy_well, explore) and r["result"] != "failed"]
+        scenario += (" (easier)" if easier else "") + (" (leader out)" if out_there else "") + (" (buying well)" if buy_well else "") + (" (exploring)" if explore else "")
         n = max(len(done), 1)
         out[scenario] = {"games": len(done), "won": sum(r["result"] == "victory" for r in done),
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
@@ -484,6 +484,8 @@ def main():
                         "scenario in earlier games: the map, items and who tried them")
     parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for each item our units take, where a win "
                         "and a loss are 2 apart")
+    parser.add_argument("--explore", type=float, default=0, metavar="SHARE", help="in this share of the games, some units "
+                        "have to look at what is new to the bot: the unknown map, items, places that a label gives to them")
     parser.add_argument("--without-notebook", type=float, default=0.3, metavar="SHARE", help="of the practice games, in "
                         "which the bot has to do without, as in a new scenario")
     parser.add_argument("--difficulty", type=int, help="from 1, the first in the campaign menu; default: NORMAL. Kept "
@@ -554,7 +556,7 @@ def main():
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds)
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
         rng.shuffle(jobs)
         return jobs

@@ -3,6 +3,7 @@ there, and which units have tried them. Only things that the side saw."""
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -24,6 +25,12 @@ def named_places(request, board, visited=()):
                     near = [(x, y)]
                 out.setdefault(u["id"], []).extend(h for h in near if (u["id"], *h) not in visited)
     return {name: hexes for name, hexes in out.items() if hexes}
+
+
+def who(unit):
+    """What the notebook calls a unit: its id for characters of the story, its type for ordinary units, whose ids are
+    different in every game."""
+    return unit["type"] if re.search(r"-\d+$", unit["id"]) else unit["id"]
 
 
 def items(board):
@@ -59,9 +66,9 @@ class Notebook:
         for u in request["units"]:
             h = u["x"], u["y"]
             if u["side"] == side and h in self.items and (h in lying or h in self._lying):
-                self.items[h]["tried"].add(u["id"])
+                self.items[h]["tried"].add(who(u))
                 if h in self._lying and self._lying[h] != lying.get(h):  # taken, or an open chest instead of a closed one
-                    self.items[h]["worked"].add(u["id"])
+                    self.items[h]["worked"].add(who(u))
                     self.taken += 1
         self._lying = lying
         return {"games": self.games, "types": self.types, "terrain": self._missing,
