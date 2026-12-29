@@ -230,11 +230,21 @@ class Learners:
 
 
 class GraphicsCard:
-    """Learns on a graphics card, while a few processes prepare the next decisions for it."""
-    portion = 32  # the fastest on an RTX 4060 with 8 GB
+    """Learns on a graphics card, while a few processes prepare the next decisions for it.
 
-    def __init__(self, processes):
-        self.processes = processes
+    Calculating whole maps is faster on some cards (RTX 4060) and slower on others (T4), so the first steps try both."""
+    portion = 32  # the fastest on both
+
+    def __init__(self, processes, tries=8):
+        self.processes, self.tries, self.seconds = processes, tries, {True: [], False: []}
+
+    def choose(self, network):
+        """Decides how the network calculates its next step."""
+        if all(len(s) >= self.tries for s in self.seconds.values()):
+            # without the first ones, which also start the card
+            network.whole_maps = min(self.seconds, key=lambda way: statistics.median(self.seconds[way][self.tries // 2:]))
+        else:
+            network.whole_maps = min(self.seconds, key=lambda way: len(self.seconds[way]))
 
     def gradients(self, network, batches, args):
         portions, ends = [], set()
@@ -247,14 +257,18 @@ class GraphicsCard:
                                             pin_memory=device.type == "cuda", timeout=600 if self.processes else 0,
                                             prefetch_factor=4 if self.processes else None,
                                             multiprocessing_context="fork" if self.processes else None)
-        totals = Counter()
+        totals, started = Counter(), time.monotonic()
         network.zero_grad()
+        self.choose(network)
         for i, batch in enumerate(ready):
             totals.update(add_up(network, {k: v.to(device, non_blocking=True) for k, v in batch.items()}, args))
             if i in ends:
-                yield torch.cat([p.grad.flatten() for p in network.parameters()]), {k: v.item() for k, v in totals.items()}
-                totals = Counter()
+                found, numbers = torch.cat([p.grad.flatten() for p in network.parameters()]), {k: v.item() for k, v in totals.items()}
+                self.seconds[network.whole_maps].append(time.monotonic() - started)
+                yield found, numbers
+                totals, started = Counter(), time.monotonic()
                 network.zero_grad()
+                self.choose(network)
 
 
 def learn(network, optimizer, steps, args, learners=None):
@@ -509,8 +523,7 @@ def main():
             if not elsewhere.ordered(number):
                 elsewhere.order(number, jobs_of(number), latest)
 
-    network.whole_maps = device == "cuda"
-    learners = Learners(pool) if device == "cpu" else GraphicsCard(max(args.workers - 2, 1))
+    learners = Learners(pool) if device == "cpu" else GraphicsCard(max(os.cpu_count() // 2, 1))
     seconds, elsewhere = {}, None
     if args.play_at:
         elsewhere = exchange.Elsewhere(exchange.open_store(args.play_at), pool, args.starts)
@@ -536,7 +549,7 @@ def main():
         decisions += len(steps)
         row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
-               **({"portion": learners.portion} if learners else {}),
+               "portion": learners.portion, "whole_maps": network.whole_maps,
                "scenarios": summarize([r for r, _ in results]),
                **({"levels": levels, "at_level": {s: [sum(won), len(won)] for s, level in levels.items()
                                                   for won in [wins_at(level, [r for r, _ in results if r["scenario"] == s])]}} if levels else {}),

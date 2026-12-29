@@ -41,14 +41,14 @@ class ExchangeTest(unittest.TestCase):
         args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=2, batch=16)
         steps = [(train.pack(r[1]), r[2], r[3], i % 5 - 2.0, i % 3 - 1.0) for i, r in enumerate(record)]
         results = []
-        for used in (None, card := train.GraphicsCard(2)):
+        for used in (None, card := train.GraphicsCard(2, tries=2)):
             card.portion = 5
             network = Network(**old.config)
             network.load_state_dict(old.state_dict())
-            network.whole_maps = used is card
             random.seed(1)
             numbers = train.learn(network, torch.optim.SGD(network.parameters(), 0.1), steps, args, used)
             results.append((numbers, torch.nn.utils.parameters_to_vector(network.parameters())))
+        self.assertTrue(all(card.seconds.values()))  # it tried both ways
         self.assertEqual(results[0][0].keys(), results[1][0].keys())
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
 
