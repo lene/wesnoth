@@ -79,7 +79,7 @@ def play(job):
     """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
     None, or the directory for starts of later scenarios and the scenarios that need them. The last three are optional:
     whether credit fades per turn, (directory with the notebooks, whether the bot may read them in this game), the
-    reward for each item that our units take, and whether units have to explore."""
+    reward for the first item that our units take, and whether units have to explore."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
     per_turn, notebook, finds, explore = (*more, *(False, None, 0, False)[len(more):])
@@ -95,7 +95,7 @@ def play(job):
             while (request := game.next_request()) is not None:
                 if notes and not (notebook and notebook[1]):  # as in a scenario that is new to the bot, but it takes notes
                     (request["state"] if request["t"] == "choice" else request).pop("notebook")
-                potential = weight * progress(request["state"] if request["t"] == "choice" else request, game) + finds * (notes.taken if notes else 0)
+                potential = weight * progress(request["state"] if request["t"] == "choice" else request, game) + finds * (min(notes.taken, 1) if notes else 0)
                 action = policy(request, game)
                 game.reply(action)
                 if len(record) > len(potentials):
@@ -118,7 +118,7 @@ def play(job):
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, (1.0 if row["result"] == "victory" else -1.0) + finds * row.get("items", 0), purchases, turns if per_turn else None)
+    advantages, returns = credit(values, potentials, (1.0 if row["result"] == "victory" else -1.0) + finds * min(row.get("items", 0), 1), purchases, turns if per_turn else None)
     # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
     # would learn never to go there, because these detours lose games as long as it does not know what to do next.
     return row, [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(record, advantages, returns)) if i not in policy.made_to or a > 0]
@@ -484,8 +484,8 @@ def main():
                                                     "begin as if there had been nothing before")
     parser.add_argument("--notebooks", type=Path, metavar="DIRECTORY", help="the bot remembers there what it saw of each "
                         "scenario in earlier games: the map, items and who tried them")
-    parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for each item our units take, where a win "
-                        "and a loss are 2 apart")
+    parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for the first item our units take in a "
+                        "game, where a win and a loss are 2 apart. Only the first: some scenarios have more than ten")
     parser.add_argument("--explore", type=float, default=0, metavar="SHARE", help="in this share of the games, some units "
                         "have to look at what is new to the bot: the unknown map, items, places that a label gives to them")
     parser.add_argument("--without-notebook", type=float, default=0.3, metavar="SHARE", help="of the practice games, in "
