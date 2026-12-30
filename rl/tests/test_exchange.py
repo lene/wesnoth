@@ -1,4 +1,5 @@
 """Checks of playing on one computer and learning on another. Needs PyTorch, a built Wesnoth, moto[server] and boto3."""
+import io
 import json
 import os
 import random
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from argparse import Namespace
 from pathlib import Path
 
@@ -71,16 +73,23 @@ class ExchangeTest(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             time.sleep(0.05)
 
+    @staticmethod
+    def noted(store):
+        """How many games the stored notebook knows."""
+        data = store.read("notebooks.zip")
+        return json.loads(zipfile.ZipFile(io.BytesIO(data)).read("RL_Test/rl_tiny.json"))["games"] if data else 0
+
     def test_both_sides_can_be_interrupted(self):
         with tempfile.TemporaryDirectory() as tmp:
             place, out = Path(tmp, "place"), Path(tmp, "out")
             store = exchange.open_store(place)
-            learner = "train.py", out, *SMALL, "--rounds", 3, "--play-at", place
-            player = "player.py", place, "--workers", 2, "--wait", 0.2, "--games-per-file", 2
+            learner = "train.py", out, *SMALL, "--rounds", 3, "--play-at", place, "--notebooks", out / "notebooks"
+            player = "player.py", place, "--workers", 2, "--wait", 0.2, "--games-per-file", 2, "--note-every", 0
             first_learner, first_player = self.start(*learner), self.start(*player)
             self.until(lambda: exchange.finished_games(store, 1))
+            self.until(lambda: self.noted(store))
             self.kill(first_player)
-            there = exchange.finished_games(store, 1)
+            there, noted = exchange.finished_games(store, 1), self.noted(store)
             self.assertLess(len(there), 4)
             second_player = self.start(*player)
             self.until(lambda: (out / "log.jsonl").exists())
@@ -93,6 +102,8 @@ class ExchangeTest(unittest.TestCase):
                 self.assertEqual(r["scenarios"]["RL_Test/rl_tiny"]["games"], 8)
                 games = exchange.finished_games(store, r["round"])
                 self.assertEqual(sorted(i for some in games.values() for i in some), list(range(8)))  # none played twice
+            # The second player went on with the notebook of the first one.
+            self.assertGreaterEqual(self.noted(store), noted + 24 - sum(map(len, there.values())))
             self.assertTrue(there.keys() <= exchange.finished_games(store, 1).keys())
 
 

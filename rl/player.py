@@ -5,10 +5,12 @@
 
 It can be stopped at any time. Started again, it plays only the games that are missing."""
 import argparse
+import io
 import os
 import pickle
 import tempfile
 import time
+import zipfile
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
@@ -47,7 +49,7 @@ class Round:
             job[0], job[1] = str(network), number
             job[9] = job[9] and starts[job[9]]
             job[10] = job[10] and (self.won, job[10][1])
-            if len(job) > 14 and job[14]:  # the notebooks stay on this machine; a new one starts with empty ones
+            if len(job) > 14 and job[14]:  # the games here share their notebooks, see Notebooks
                 job[14] = str(directory / "notebooks"), job[14][1]
             jobs[i] = tuple(job)
         by_length = {id(job): i for i, job in jobs.items()}
@@ -72,19 +74,47 @@ class Round:
         self.ready = []
 
 
+class Notebooks:
+    """Keeps what the bot noted about the scenarios in the store, as notebooks.zip, for the computer that plays next."""
+
+    def __init__(self, store, directory):
+        self.store, self.directory = store, directory
+        directory.mkdir()
+        if data := store.read("notebooks.zip"):
+            with zipfile.ZipFile(io.BytesIO(data)) as file:
+                file.extractall(directory)
+        self.kept = self.now()
+        print(len(self.kept), "notebooks from earlier", flush=True)
+
+    def now(self):
+        """{path: when it changed}. Each file is replaced as a whole, so it can be read while games go on."""
+        return {p: p.stat().st_mtime_ns for p in sorted(self.directory.rglob("*.json"))}
+
+    def keep(self):
+        if (now := self.now()) != self.kept:
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as file:
+                for path in now:
+                    file.write(path, path.relative_to(self.directory))
+            self.store.write("notebooks.zip", data.getvalue())
+            self.kept = now
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("place", help="s3://bucket/some/name or a directory")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
     parser.add_argument("--games-per-file", type=int, default=32, help="an interruption loses the games that are not in a file yet")
     parser.add_argument("--idle-minutes", type=float, default=20)
+    parser.add_argument("--note-every", type=float, default=60, help="seconds between copies of the notebooks to the place")
     parser.add_argument("--wait", type=float, default=5, help="seconds between looks for new orders")
     args = parser.parse_args()
     store = exchange.open_store(args.place)
     seconds, known, running, rounds = {}, set(), {}, []
-    active = looked = time.monotonic()
+    active = looked = noted = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="wesnoth-ai-") as directory, \
             ProcessPoolExecutor(args.workers, initializer=train.start_worker) as pool:
+        notebooks = Notebooks(store, Path(directory, "notebooks"))
         while True:
             waiting = sum(len(r.waiting) for r in rounds)
             # The next round begins while the last games of this one are still running.
@@ -116,6 +146,9 @@ def main():
                 if "seconds" in row:
                     seconds[scenario] = 0.9 * seconds.get(scenario, row["seconds"]) + 0.1 * row["seconds"]
                 r.finished(i, row, game)
+            if time.monotonic() - noted >= args.note_every or not running:
+                notebooks.keep()
+                noted = time.monotonic()
             rounds = [r for r in rounds if r.waiting or r.missing]
 
 
