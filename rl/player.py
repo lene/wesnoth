@@ -19,7 +19,8 @@ import exchange
 import train
 
 
-def play(job):
+def play(job, rules):
+    train.use_rules(rules)  # the learner can have newer ones than this computer
     row, steps = train.play(job)
     return row, exchange.pack_game(steps, train.unpack) if steps else None
 
@@ -29,11 +30,13 @@ class Round:
 
     def __init__(self, store, number, directory, seconds, games_per_file):
         self.store, self.number, self.waiting, self.ready = store, number, deque(), []
+        self.rules = None
         self.games_per_file = games_per_file
         order = store.read(f"jobs/{exchange.round_name(number)}")
         if not order:  # the learner is done with it
             return
         order = pickle.loads(order)
+        self.rules = order.get("rules")
         there = {i for games in exchange.finished_games(store, number).values() for i in games}
         missing = [i for i in range(len(order["jobs"])) if i not in there]
         if not missing:
@@ -135,7 +138,7 @@ def main():
             for r in rounds:
                 while r.waiting and len(running) < args.workers + 2:
                     i, job = r.waiting.popleft()
-                    running[pool.submit(play, job)] = r, i, job[2]
+                    running[pool.submit(play, job, r.rules)] = r, i, job[2]
             if not running:
                 time.sleep(args.wait)
                 continue
@@ -144,7 +147,8 @@ def main():
                 row, game = future.result()
                 active = time.monotonic()
                 if "seconds" in row:
-                    seconds[scenario] = 0.9 * seconds.get(scenario, row["seconds"]) + 0.1 * row["seconds"]
+                    took = sum(r.get("seconds", 0) for r in (row, *row.get("then", ())))
+                    seconds[scenario] = 0.9 * seconds.get(scenario, took) + 0.1 * took
                 r.finished(i, row, game)
             if time.monotonic() - noted >= args.note_every or not running:
                 notebooks.keep()

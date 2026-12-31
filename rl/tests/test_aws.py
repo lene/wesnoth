@@ -11,6 +11,7 @@ import textwrap
 import time
 import unittest
 import unittest.mock
+from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -102,6 +103,24 @@ class WorkerTest(unittest.TestCase):
         for name in ("machine.log", "machine-player.log"):
             self.assertEqual(self.get(f"runs/t0/{name}"), b"the log")
         self.scaling.delete_auto_scaling_group(AutoScalingGroupName="wesnoth-ai-gpu", ForceDelete=True)
+        self.clear_disk("t0")
+
+    def test_scenarios_can_change_during_a_run(self):
+        group = importlib.import_module("group")
+        files = {"learner.json": json.dumps({"name": "t5", "arguments": ["--starts", "s", "--scenarios", "A/1", "B/1@3", "--rounds", "9"]}).encode()}
+        run = Namespace(name="t5", add=["RL_Test/rl_tiny@1"], drop=["A/1"], level=["RL_Test/rl_tiny@1=50"], starts=None)
+        with unittest.mock.patch.multiple(group, group=lambda: None, bucket_of=lambda info: "b", read=lambda b, key: files.get(key),
+                                 write=lambda b, key, data: files.update({key: data})):
+            group.change(run)
+            group.change(Namespace(name="t5", add=["RL_Test/rl_second"], drop=[], level=[], starts=None))
+            plan = json.loads(files["runs/t5/plan.json"])
+            self.assertEqual(plan["scenarios"], ["B/1@3", "RL_Test/rl_tiny@1", "RL_Test/rl_second"])
+            self.assertEqual(plan["levels"], {"RL_Test/rl_tiny@1": 50})
+            self.assertIn("RL_Test/rl_tiny", plan["goals"])
+            for wrong in {"name": "t6"}, {"add": ["A/unknown"]}, {"drop": ["A/2"]}:
+                with self.assertRaises(SystemExit):
+                    group.change(Namespace(**{**vars(run), "drop": [], **wrong}))
+            self.assertEqual(json.loads(files["runs/t5/plan.json"]), plan)
 
     def test_finishes_and_continues_on_an_empty_machine(self):
         self.start("t1", ["--rounds", "1", *FAST])

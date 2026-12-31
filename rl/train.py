@@ -20,6 +20,7 @@ import math
 import os
 import pickle
 import random
+import shutil
 import statistics
 import struct
 import tempfile
@@ -34,7 +35,7 @@ import numpy as np
 import torch
 
 import exchange
-from wesnoth_rl import Game, GameError
+from wesnoth_rl import Game, GameError, goals
 from wesnoth_rl.game import EASIER
 from wesnoth_rl.encode import PLANE, Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
@@ -43,6 +44,7 @@ from wesnoth_rl.network import Network, collate, load, save
 from wesnoth_rl.prospects import Prospects, carried as carried_over, remember, reward
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
+ONWARD = 0.7  # in a run, how much the rest of it counts for the decisions of the scenario before
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
 TURN_DISCOUNT, TURN_TRACE, TURN_PURCHASE_TRACE = 0.967, 0.8, 0.95  # with --credit-per-turn. A turn has about 17 decisions, so
 # only the trace differs much from the above: decisions of the last five turns share the credit, instead of the last one
@@ -76,14 +78,53 @@ def with_difficulty(scenario, default=None):
     return key, int(difficulty) if difficulty else default
 
 
+def rules():
+    """What the computer that plays has to know about the scenarios: the files in goals/."""
+    return {"goals": goals.ALL, "easier": EASIER}
+
+
+def use_rules(new):
+    """Replaces what was read from goals/ at the start, everywhere in this process."""
+    if new:
+        for now, then in (goals.ALL, new["goals"]), (EASIER, new["easier"]):
+            then = dict(then)
+            now.clear()
+            now.update(then)
+
+
 def play(job):
-    """Plays one game. Returns its result and, for learning, the decisions with their advantages and returns. `starts`:
-    None, or the directory for starts of later scenarios and the scenarios that need them. The last three are optional:
-    whether credit fades per turn, (directory with the notebooks, whether the bot may read them in this game), the
-    reward for the first item that our units take, and whether units have to explore."""
+    """Plays one game, or with the last value of the job a run: after a victory, it goes on with the next scenario, with the
+    units and the gold that are left, until a defeat or until there is no next scenario. Returns the result and, for
+    learning, the decisions with their advantages and returns. The results of the later scenarios of a run are in "then"."""
+    if len(job) < 19 or not job[18]:
+        row, parts = play_scenario(job)
+        return row, credited([parts], [row], job) if parts else []
+    rows, parts, kept = [], [], Path(tempfile.mkdtemp(prefix="wesnoth-run-"))
+    try:
+        while True:
+            row, part = play_scenario(job, kept / f"{len(rows) + 1}.gz")
+            if row["result"] == "failed" and rows:  # what came before is still good, as if the run had not gone on
+                print("a run ended early:", row.get("error"), flush=True)
+                break
+            rows.append(row)
+            parts.append(part)
+            if not row.pop("next", None):
+                break
+            job = (*job[:2], row["following"], job[3] + 1, *job[4:7], 0, job[8], str(kept / f"{len(rows)}.gz"), *job[10:])
+    finally:
+        shutil.rmtree(kept, ignore_errors=True)
+    return {**rows[0], "then": rows[1:]}, credited(parts, rows, job) if all(parts) else []
+
+
+def play_scenario(job, keep=None):
+    """Plays one scenario. Returns the result and what credited() needs. `starts` in the job: None, or the directory for
+    starts of later scenarios and the scenarios that need them. The last ones are optional: whether credit fades per turn,
+    (directory with the notebooks, whether the bot may read them in this game), the reward for the first item that our units
+    take, whether units have to explore, what judges starts for --campaign, and whether this is a run. `keep`: where to put
+    the start of the next scenario for this run."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
-    per_turn, notebook, finds, explore, prospects = (*more, *(False, None, 0, False, None)[len(more):])
+    per_turn, notebook, finds, explore, prospects = (*more, *(False, None, 0, False, None)[len(more):])[:5]
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
     record, progress, potentials, purchases, turns, seconds, ratio = [], Progress(), [], [], [], time.monotonic(), None
@@ -116,6 +157,11 @@ def play(job):
                 if following in starts[1]:
                     path = starts[0] / following / f"{uuid.uuid4().hex}.gz"
                     game.save_start(path)
+                    row["following"] = following
+                    if keep:  # a copy, because the player hands on the others while the run goes on
+                        shutil.copy(path, keep)
+                        shutil.copy(f"{path}.json", f"{keep}.json")
+                        row["next"] = True
                     if prospects:
                         row["worth"], ratio = prospects.judge(following, carried_over(path))
     except GameError as error:
@@ -123,27 +169,53 @@ def play(job):
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
     if not learn or not record:
         return row, []
-    values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, (reward(ratio) if row["result"] == "victory" else -1.0) + finds * min(row.get("items", 0), 1), purchases, turns if per_turn else None)
+    row["reward"] = reward(ratio) if row["result"] == "victory" else -1.0
+    return row, [record, potentials, purchases, turns, policy.made_to]
+
+
+def credited(parts, rows, job):
+    """The decisions of the scenarios of a run with their advantages and returns. The run is one long game: the reward of
+    each scenario is won with its last decision, and what comes later counts for the decisions before it too. So the value of
+    a position is what the run still brings in. The rewards are scaled so that it stays between -1, lost at once, and 1:
+
+        a scenario completed    1 - ONWARD, and then ONWARD * (what the rest of the run brings)
+        a defeat                -1
+        nothing left to play     1"""
+    finds, per_turn = job[15] if len(job) > 15 else 0, job[13] if len(job) > 13 else False
+    records, potentials, purchases, turns, made_to, ends = [], [], [], [], set(), {}
+    for i, ((record, p, bought, when, made), row) in enumerate(zip(parts, rows)):
+        made_to |= {len(records) + n for n in made}
+        records += record
+        potentials += p
+        purchases += bought
+        turns += [t + (turns[-1] if turns and i else 0) for t in when] if per_turn else []
+        on = i < len(parts) - 1
+        ends[len(records) - 1] = (1 - ONWARD if on else row["reward"]) + finds * min(row.get("items", 0), 1), ONWARD if on else 0
+    values = [r[3] for r in records]
+    advantages, returns = credit(values, potentials, ends, purchases, turns or None)
     # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
     # would learn never to go there, because these detours lose games as long as it does not know what to do next.
-    return row, [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(record, advantages, returns)) if i not in policy.made_to or a > 0]
+    return [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(records, advantages, returns)) if i not in made_to or a > 0]
 
 
 def credit(values, potentials, outcome, purchases=(), turns=None):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
-    the value estimate. The reward is the outcome at the end, plus the change in progress at each step.
+    the value estimate. The reward is the change in progress at each step, plus `outcome` at the end. For a run, `outcome` is
+    {last decision of a scenario: (its reward, how much counts what comes after it)}.
     `purchases` says for each decision whether it bought a unit. With `turns`, the turn of each decision, credit fades
     from turn to turn instead of from decision to decision."""
     n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
     judged = np.zeros(n, np.float32)
+    ends = outcome if isinstance(outcome, dict) else {n - 1: (outcome, 0)}
     for t in reversed(range(n)):
         last = t == n - 1
+        won, onward = ends.get(t, (0, 1))
         discount, trace, purchase_trace = DISCOUNT, TRACE, PURCHASE_TRACE
         if turns and not last:
             passed = max(turns[t + 1] - turns[t], 0)
             discount, trace, purchase_trace = TURN_DISCOUNT ** passed, TURN_TRACE ** passed, TURN_PURCHASE_TRACE ** passed
-        reward = (outcome if last else discount * potentials[t + 1]) - potentials[t]
+        discount *= onward
+        reward = won + (0 if last else discount * potentials[t + 1]) - potentials[t]
         surprise = reward + (0 if last else discount * values[t + 1]) - values[t]
         running = surprise + (0 if last else discount * trace * running)
         patient = surprise + (0 if last else discount * purchase_trace * patient)
@@ -416,6 +488,32 @@ def summarize(rows):
     return out
 
 
+def all_rows(results):
+    """The results of all scenarios, also of those that a run went on to."""
+    return [r for row, _ in results for r in (row, *row.get("then", ()))]
+
+
+def how_far(results, firsts):
+    """{first scenario: the runs that began there, how many scenarios they completed on average, and [how many runs
+    completed at least one, two, ...]}"""
+    out = {}
+    for first in firsts:
+        done = [sum(r["result"] == "victory" for r in (row, *row.get("then", ()))) for row, _ in results
+                if row["scenario"] == first and row["result"] != "failed"]
+        if done:
+            out[first] = {"runs": len(done), "completed": round(statistics.mean(done), 3),
+                          "reached": [sum(d >= n for d in done) for n in range(1, max(done) + 1)]}
+    return out
+
+
+def first_scenarios(scenarios):
+    """Those that no other one of the same campaign and difficulty comes before, by the numbers in their names."""
+    def campaign(s):
+        key, difficulty = with_difficulty(s)
+        return key.split("/")[0], difficulty
+    return [s for s in scenarios if not any(campaign(o) == campaign(s) and o < s for o in scenarios)]
+
+
 def interval(won, games):
     """95% Wilson interval of a win rate, in percent."""
     if not games:
@@ -493,6 +591,9 @@ def main():
                                                     "begin as if there had been nothing before")
     parser.add_argument("--campaign", action="store_true", help="with --starts: a victory earns more, the better the "
                         "campaign usually goes on with the units and the gold that are left. See wesnoth_rl/prospects.py")
+    parser.add_argument("--runs", type=float, default=0, metavar="SHARE", help="with --starts: every game plays on through "
+                        "its campaign until a defeat, and its reward is for the whole run, see credited(). This share of the "
+                        "games begins with the first scenarios, the others with later ones, which few runs would reach")
     parser.add_argument("--notebooks", type=Path, metavar="DIRECTORY", help="the bot remembers there what it saw of each "
                         "scenario in earlier games: the map, items and who tried them")
     parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for the first item our units take in a "
@@ -518,6 +619,20 @@ def main():
     def start_of(scenario, rng):
         return rng.choice(carried[scenario]) if scenario in carried else None
 
+    def first_levels():
+        return {s: 100 for s in args.scenarios if args.easier is not None
+                and (s in args.easier if args.easier else with_difficulty(s)[0] in EASIER)}
+
+    def follow(plan):
+        """Trains other scenarios from now on, see exchange.Elsewhere.new_plan."""
+        nonlocal wins, levels
+        print("scenarios added:", *sorted({*plan["scenarios"]} - {*args.scenarios}), "- dropped:",
+              *sorted({*args.scenarios} - {*plan["scenarios"]}), flush=True)
+        use_rules(plan)
+        args.scenarios = plan["scenarios"]
+        wins = {s: wins.get(s, 0.5) for s in args.scenarios}
+        levels = {s: levels.get(s, plan["levels"].get(s, level)) for s, level in first_levels().items()}
+
     pool = ProcessPoolExecutor(args.workers, initializer=start_worker)
     if args.evaluate:
         path = str(args.generation or latest)
@@ -532,8 +647,13 @@ def main():
     args.directory.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
     done, decisions = 0, 0
-    levels = {s: 100 for s in args.scenarios if args.easier is not None
-              and (s in args.easier if args.easier else with_difficulty(s)[0] in EASIER)}
+    elsewhere = exchange.Elsewhere(exchange.open_store(args.play_at), pool, args.starts) if args.play_at else None
+    plan = elsewhere and elsewhere.new_plan()
+    if plan:  # from before this computer was replaced
+        use_rules(plan)
+        args.scenarios = plan["scenarios"]
+        carried = find_starts(args.starts, args.scenarios)
+    levels = {s: plan["levels"].get(s, level) if plan else level for s, level in first_levels().items()}
     wins, memory = {s: 0.5 for s in args.scenarios}, {}
     if latest.exists():
         network, data = load(latest, device)
@@ -565,24 +685,29 @@ def main():
     def jobs_of(number):
         """The games of a round, planned with what is known now."""
         rng = random.Random(args.seed * 1_000_003 + number)
+        firsts = first_scenarios(args.scenarios)
         share, prospects = share_games(args.games, wins, args.more), Prospects(memory, levels) if args.campaign else None
+        games = [(s, ease) for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
+        if args.runs:
+            later = share_games(args.games - round(args.runs * args.games), {s: w for s, w in wins.items() if s not in firsts}, args.more)
+            games = [(s, 0) for s in firsts for _ in range(round(args.runs * args.games / len(firsts)))]
+            games += [(s, ease) for s, n in later.items() for ease in starts(levels.get(s, 0), n, rng)]
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects)
-                for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0)
+                for s, ease in games]
         rng.shuffle(jobs)
         return jobs
 
     def order_rounds(last):
         for number in range(done + 1, min(last, args.rounds) + 1):
             if not elsewhere.ordered(number):
-                elsewhere.order(number, jobs_of(number), latest)
+                elsewhere.order(number, jobs_of(number), latest, rules())
 
     learners = Learners(pool) if device == "cpu" else GraphicsCard(max(os.cpu_count() // 2, 1))
-    seconds, elsewhere = {}, None
-    if args.play_at:
-        elsewhere = exchange.Elsewhere(exchange.open_store(args.play_at), pool, args.starts)
+    seconds = {}
+    if elsewhere:
         elsewhere.finished(False)
         order_rounds(done + args.ahead)
         collector = ThreadPoolExecutor(1)
@@ -598,22 +723,22 @@ def main():
         else:
             results = play_many(pool, longest_first(jobs_of(number), seconds))
         for s in args.scenarios:
-            took = [r["seconds"] for r, _ in results if r["scenario"] == s and "seconds" in r]
+            took = [sum(x.get("seconds", 0) for x in (r, *r.get("then", ()))) for r, _ in results if r["scenario"] == s and "seconds" in r]
             seconds[s] = statistics.mean(took) if took else seconds.get(s, math.inf)
-        played = time.monotonic()
+        played, rows = time.monotonic(), all_rows(results)
         steps = weigh_games([game for _, game in results]) if args.weigh_games else [s for _, game in results for s in game]
         decisions += len(steps)
         row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
                "portion": learners.portion, "whole_maps": network.whole_maps,
-               "scenarios": summarize([r for r, _ in results]),
+               "scenarios": summarize(rows), **({"runs": how_far(results, first_scenarios(args.scenarios))} if args.runs else {}),
                **({"levels": levels, "at_level": {s: [sum(won), len(won)] for s, level in levels.items()
-                                                  for won in [wins_at(level, [r for r, _ in results if r["scenario"] == s])]}} if levels else {}),
+                                                  for won in [wins_at(level, [r for r in rows if r["scenario"] == s])]}} if levels else {}),
                **({"starts": {s: len(paths) for s, paths in carried.items()}} if args.starts else {})}
         drop_old_starts(args.starts, args.scenarios)
-        levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
-        wins = recent_wins(wins, [r for r, _ in results])
-        memory = remember(memory, [r for r, _ in results])
+        levels = {s: next_level(level, [r for r in rows if r["scenario"] == s]) for s, level in levels.items()}
+        wins = recent_wins(wins, rows)
+        memory = remember(memory, rows)
         save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, wins=wins, from_starts=memory)
         if number % args.keep_every == 0:
             save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
@@ -622,6 +747,8 @@ def main():
         print(json.dumps(row), flush=True)
         if elsewhere:
             done = number
+            if plan := elsewhere.new_plan():
+                follow(plan)
             carried = find_starts(args.starts, args.scenarios)
             order_rounds(number + args.ahead)
             elsewhere.forget(number - 1)  # not this round yet: on AWS, the new network still has to be copied to the bucket

@@ -12,7 +12,7 @@ from pathlib import Path
 from .hexes import neighbours
 
 _FILE = Path(__file__).resolve().parent.parent / "goals" / "scenarios.json"
-_ALL = json.loads(_FILE.read_text())
+ALL = json.loads(_FILE.read_text())
 _COMMON = [{"text": "Turns run out", "type": "turn_limit"}]
 
 
@@ -51,7 +51,7 @@ def _edge_of_the_known_map(obs, game_map, unit_stats):
 def current_goals(scenario, obs, game_map, unit_stats):
     """`scenario` is "Campaign/scenario id"; `game_map` is the last map message and `unit_stats` what is known about the
     units."""
-    rules = _ALL.get(scenario, []) + _COMMON
+    rules = ALL.get(scenario, []) + _COMMON
     goals = []
     for win, text in objective_lines(obs["objectives"]):
         goal = {"win": win, "text": text, "type": "unknown"}

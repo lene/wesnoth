@@ -11,8 +11,9 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from train import (DISCOUNT, Learners, PORTIONS, carries_over, credit, drop_old_starts, find_starts, learn, longest_first,  # noqa: E402
-                   next_level, pack, play, recent_wins, share_games, size_of, start_worker, starts, unpack, weigh_games, with_difficulty)  # noqa: E402
+from train import (DISCOUNT, Learners, ONWARD, PORTIONS, TRACE, all_rows, carries_over, credit, credited, drop_old_starts,  # noqa: E402
+                   find_starts, first_scenarios, how_far, learn, longest_first, next_level, pack, play, recent_wins,  # noqa: E402
+                   share_games, size_of, start_worker, starts, unpack, weigh_games, with_difficulty)  # noqa: E402
 from wesnoth_rl import Game  # noqa: E402
 from wesnoth_rl.encode import (FEATURE, FEATURES, GLOBALS, PLANE, PLANES, Progress, Surroundings, _add_options, cell,  # noqa: E402
                                distances, encode, errands)  # noqa: E402
@@ -581,6 +582,29 @@ class StartsTest(unittest.TestCase):
             self.assertEqual(len(find_starts(tmp, following)), 1)
 
 
+    def test_a_run_goes_on_with_its_own_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network, tmp = f"{tmp}/n.pt", Path(tmp)
+            save(network, Network(16, 2))
+            scenarios = ["RL_Test/rl_test", "RL_Test/rl_second"]
+            for seed in range(20):
+                row, steps = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, (tmp / "starts", scenarios), False,
+                                   False, False, None, 0, False, None, True))
+                if row["result"] == "victory":
+                    break
+            (second,) = row["then"]
+            self.assertEqual((row["scenario"], second["scenario"]), tuple(scenarios))
+            self.assertIn(second["result"], ("victory", "defeat"))
+            self.assertEqual(len(steps), row["decisions"] + second["decisions"])
+            self.assertAlmostEqual(steps[-1][4], 1 if second["result"] == "victory" else -1, places=5)
+            self.assertEqual(len(find_starts(tmp / "starts", scenarios)["RL_Test/rl_second"]), 1)  # for others that begin there
+            self.assertEqual(how_far([(row, steps)], scenarios[:1])["RL_Test/rl_test"]["runs"], 1)
+            self.assertEqual(all_rows([(row, steps)]), [row, second])
+
+    def test_where_campaigns_begin(self):
+        self.assertEqual(first_scenarios(["A/01_a@3", "A/02_b@3", "A/02_b", "B/01_c", "B/04a_d"]), ["A/01_a@3", "A/02_b", "B/01_c"])
+
+
 class ProspectsTest(unittest.TestCase):
     start = {"gold": 20, "units": 6, "cost": 100, "experience": 20}
 
@@ -702,6 +726,24 @@ class CreditTest(unittest.TestCase):
         np.testing.assert_allclose(many[::10], few, atol=1e-6)
         np.testing.assert_allclose(many[9::10], few, atol=1e-6)
         np.testing.assert_allclose(few, [(0.967 * 0.8) ** n for n in (3, 2, 1, 0)], atol=1e-6)
+
+    def test_a_run_is_rewarded_as_a_whole(self):
+        # Two decisions in each of two scenarios. The first one was won, so the run went on.
+        job = [None] * 13 + [False, None, 0]
+        def part(n=2, made=()):
+            return [[("x", 0, 0.0, 0.0)] * n, [0.0] * n, [False] * n, [1] * n, set(made)]
+        lost = credited([part(), part()], [{"reward": 1.0}, {"reward": -1.0}], job)
+        won = credited([part(), part()], [{"reward": 1.0}, {"reward": 1.0}], job)
+        at_once = credited([part()], [{"reward": -1.0}], job)
+        self.assertEqual((len(lost), len(at_once)), (4, 2))
+        self.assertAlmostEqual(lost[3][4], -1, places=5)
+        fade = DISCOUNT * TRACE
+        self.assertAlmostEqual(lost[1][4], 1 - ONWARD - ONWARD * fade * fade, places=5)
+        run = [("x", 0, 0.0, v) for v in (0, 0, 0, DISCOUNT * 1.0)]
+        exact = credited([[run[:2], *part()[1:]], [run[2:], *part()[1:]]], [{"reward": 1.0}, {"reward": 1.0}], job)
+        self.assertAlmostEqual(won[3][4], 1, places=5)
+        self.assertGreater(exact[1][3], won[1][3])  # a good outcome later counts for the end of the first scenario
+        self.assertEqual(len(credited([part(2, [0]), part(2, [1])], [{"reward": 1.0}, {"reward": -1.0}], job)), 2)  # made to explore
 
     def test_every_game_can_count_the_same(self):
         weighed = weigh_games([[("a",)] * 30, [], [("b",)] * 10])

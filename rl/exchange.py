@@ -2,11 +2,14 @@
 
 The learner writes jobs/N (which games to play in round N, the network that plays them and the starts it needs), the player
 answers with games/N/A-B-C, the finished games with these numbers. Nobody has to delete anything: the learner replaces what
-it has read with empty files. Only use a directory or bucket that nobody else can write to, because pickle is not safe."""
+it has read with empty files. plan.json and plan-starts.tar change the scenarios while the training goes on, see
+Elsewhere.new_plan. Only use a directory or bucket that nobody else can write to, because pickle is not safe."""
 import io
+import json
 import lzma
 import os
 import pickle
+import tarfile
 import time
 import zlib
 from pathlib import Path
@@ -122,7 +125,7 @@ class Elsewhere:
 
     def __init__(self, store, pool, starts=None, wait=10, give_up=90):
         """`give_up`: after this many minutes without a new game, so that an AWS machine does not wait for days."""
-        self.store, self.pool, self.starts, self.wait, self.give_up = store, pool, starts, wait, 60 * give_up
+        self.store, self.pool, self.starts, self.wait, self.give_up, self.plan = store, pool, starts, wait, 60 * give_up, None
 
     def ordered(self, number):
         return round_name(number) in self.store.names("jobs/")
@@ -130,11 +133,33 @@ class Elsewhere:
     def finished(self, yes):
         self.store.write("over", b"yes" if yes else b"")
 
-    def order(self, number, jobs, network):
-        """`jobs` as for train.play."""
+    def new_plan(self):
+        """What aws/group.py change has asked for since the last call, or None: {"scenarios": all to train from now on,
+        "goals" and "easier": what is in goals/ for them, "levels": {scenario: where its easier starts begin}}. Starts for
+        scenarios that have none yet are unpacked."""
+        data = self.store.read("plan.json")
+        if not data or data == self.plan:
+            return None
+        self.plan, plan = data, json.loads(data)
+        starts = self.store.read("plan-starts.tar") if self.starts else None
+        if starts:
+            files = {}
+            with tarfile.open(fileobj=io.BytesIO(starts)) as tar:
+                for member in tar:
+                    if member.isfile():
+                        *_, campaign, scenario, name = member.name.split("/")
+                        files[f"{campaign}/{scenario}", name] = tar.extractfile(member).read()
+            empty = {s for s, _ in files if s in plan["scenarios"] and not any(Path(self.starts, s).glob("*.gz"))}
+            for (scenario, name), content in files.items():
+                if scenario in empty and name.endswith(".gz"):
+                    write_start(self.starts, scenario, name, content, files[scenario, f"{name}.json"])
+        return plan
+
+    def order(self, number, jobs, network, rules):
+        """`jobs` as for train.play, `rules` as for train.use_rules."""
         paths = sorted({job[9] for job in jobs if job[9]})
         self.store.write(f"jobs/{round_name(number)}", pickle.dumps(
-            {"jobs": jobs, "network": Path(network).read_bytes(), "starts": {p: with_side_file(p) for p in paths}}, 5))
+            {"jobs": jobs, "rules": rules, "network": Path(network).read_bytes(), "starts": {p: with_side_file(p) for p in paths}}, 5))
 
     def collect(self, number):
         """Waits for the games of a round. Returns them like train.play_many."""

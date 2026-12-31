@@ -4,12 +4,14 @@
   aws/group.py start tiny -- --scenarios RL_Test/rl_tiny --rounds 120     ends after two days at the latest
   aws/group.py start big --machine c8g.8xlarge -- ...                     32 cores instead of 16
   aws/group.py start big --learn-on-gpu -- ...                            16 cores play while a small GPU machine learns
+  aws/group.py change big --add A/1 --drop B/2                            other scenarios, while it goes on (with --learn-on-gpu)
   aws/group.py status
   aws/group.py fetch out/tiny
   aws/group.py stop
   aws/group.py --group wesnoth-ai-2 ...                                   the same for a second stack, see Name in infrastructure.yaml
 """
 import argparse
+import itertools
 import json
 import os
 import subprocess
@@ -20,6 +22,7 @@ from pathlib import Path
 
 GROUP, GPU_GROUP, REGION = "wesnoth-ai", "wesnoth-ai-gpu", "eu-west-3"
 MAX_HOURS = 48
+GOALS = Path(__file__).resolve().parent.parent / "goals"
 
 
 def use(name):
@@ -130,6 +133,7 @@ def start(args):
         write(bucket, "learner.json", json.dumps(learner).encode())
         write(bucket, f"runs/{args.name}/attempts-player", b"0")
         write(bucket, f"runs/{args.name}/over", b"")
+        write(bucket, f"runs/{args.name}/plan.json", b"")  # what change has asked for earlier: the scenarios given now count
         run.update(program="player.py", arguments=[])
     write(bucket, "run.json", json.dumps(run).encode())
     write(bucket, f"runs/{args.name}/attempts", b"0")
@@ -158,6 +162,30 @@ def status(args):
         print("starts without a finished round:", (attempts or b"0").decode())
         for whose in ("", "-player") if args.log else ():
             print((read(bucket, f"runs/{run['name']}/machine{whose}.log") or b"").decode()[-args.log:])
+
+
+def change(args):
+    """Another choice of scenarios for a run with --learn-on-gpu, while it goes on."""
+    bucket = bucket_of(group())
+    learner = json.loads(read(bucket, "learner.json") or b"{}")
+    if learner.get("name") != args.name:
+        raise SystemExit(f"{args.name} is not the last run with --learn-on-gpu in {GROUP}")
+    old = json.loads(read(bucket, f"runs/{args.name}/plan.json") or b"{}")
+    if not old:
+        given = learner["arguments"][learner["arguments"].index("--scenarios") + 1:]
+        old = {"scenarios": list(itertools.takewhile(lambda a: not a.startswith("--"), given)), "levels": {}}
+    levels = {**old["levels"], **{s: int(level) for s, _, level in (given.rpartition("=") for given in args.level)}}
+    goals, easier = (json.loads((GOALS / f"{name}.json").read_text()) for name in ("scenarios", "easier"))
+    scenarios = [s for s in dict.fromkeys([*old["scenarios"], *args.add]) if s not in args.drop]
+    if wrong := [s for s in args.drop if s not in old["scenarios"]] + [s for s in args.add if s.partition("@")[0] not in goals]:
+        raise SystemExit(f"not in the run, or without goals in goals/scenarios.json: {', '.join(wrong)}")
+    if not scenarios:
+        raise SystemExit("no scenario would be left")
+    if args.starts:  # before the plan, because the training looks for the plan first
+        write(bucket, f"runs/{args.name}/plan-starts.tar", args.starts.read_bytes())
+    write(bucket, f"runs/{args.name}/plan.json", json.dumps(
+        {"scenarios": scenarios, "levels": {s: v for s, v in levels.items() if s in scenarios}, "goals": goals, "easier": easier}).encode())
+    print("in two or three rounds the games will be from:", *scenarios, sep="\n  ")
 
 
 def stop(args):
@@ -200,6 +228,13 @@ def main():
     p.add_argument("--log", type=int, default=0, metavar="CHARACTERS", help="also show the end of the machine's log")
     p.set_defaults(run=status)
     commands.add_parser("stop").set_defaults(run=stop)
+    p = commands.add_parser("change", help="train other scenarios without stopping, with the files in goals/ of this computer")
+    p.add_argument("name")
+    p.add_argument("--add", nargs="+", default=[], metavar="SCENARIO")
+    p.add_argument("--drop", nargs="+", default=[], metavar="SCENARIO")
+    p.add_argument("--level", nargs="+", default=[], metavar="SCENARIO=LEVEL", help="where easier starts begin instead of 100")
+    p.add_argument("--starts", type=Path, help="starts for new scenarios, a .tar file as for start")
+    p.set_defaults(run=change)
     p = commands.add_parser("fetch")
     p.add_argument("directory", type=Path, help="its last part is the name of the run")
     p.set_defaults(run=fetch)

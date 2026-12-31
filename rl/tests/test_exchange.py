@@ -1,4 +1,5 @@
 """Checks of playing on one computer and learning on another. Needs PyTorch, a built Wesnoth, moto[server] and boto3."""
+import copy
 import io
 import json
 import os
@@ -6,6 +7,7 @@ import random
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -21,6 +23,7 @@ sys.path.insert(0, str(RL))
 import exchange  # noqa: E402
 import train  # noqa: E402
 from tests.test_training import positions  # noqa: E402
+from wesnoth_rl import game, goals  # noqa: E402
 from wesnoth_rl.network import Network  # noqa: E402
 
 SMALL = ["--scenarios", "RL_Test/rl_tiny", "--games", "8", "--channels", "16", "--blocks", "1", "--workers", "2"]
@@ -53,6 +56,56 @@ class ExchangeTest(unittest.TestCase):
         self.assertTrue(all(card.seconds.values()))  # it tried both ways
         self.assertEqual(results[0][0].keys(), results[1][0].keys())
         torch.testing.assert_close(results[0][1], results[1][1], atol=1e-5, rtol=1e-4)
+
+    def test_scenarios_change_while_it_goes_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            place, out = Path(tmp, "place"), Path(tmp, "out")
+            store = exchange.open_store(place)
+            learner = "train.py", out, *SMALL, "--rounds", 5, "--ahead", 2, "--play-at", place, "--starts", out / "starts"
+            first = self.start(*learner)
+            player = self.start("player.py", place, "--workers", 2, "--wait", 0.2)
+            self.until(lambda: (out / "log.jsonl").exists())
+            packed = io.BytesIO()
+            with tarfile.open(fileobj=packed, mode="w") as tar:
+                for name in "a.gz", "a.gz.json":  # only for a scenario that is not played here
+                    tar.addfile(tarfile.TarInfo(f"starts/RL_Test/rl_test/{name}"))
+            store.write("plan-starts.tar", packed.getvalue())
+            rules = train.rules()
+            store.write("plan.json", json.dumps({**rules, "scenarios": ["RL_Test/rl_second"], "levels": {}}).encode())
+            self.until(lambda: len((out / "log.jsonl").read_text().splitlines()) >= 3)
+            self.kill(first)
+            self.assertEqual(self.start(*learner).wait(200), 0)  # still says rl_tiny, but the change counts
+            self.assertEqual(player.wait(60), 0)
+            played = [list(json.loads(line)["scenarios"]) for line in (out / "log.jsonl").read_text().splitlines()]
+            self.assertEqual(len(played), 5)
+            self.assertEqual((played[0], played[-1]), (["RL_Test/rl_tiny"], ["RL_Test/rl_second"]))
+            self.assertFalse((out / "starts" / "RL_Test" / "rl_test").exists())
+
+    def test_starts_come_with_the_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, starts, packed = exchange.open_store(Path(tmp, "place")), Path(tmp, "starts"), io.BytesIO()
+            exchange.write_start(starts, "A/old", "own.gz", b"own", b"{}")
+            with tarfile.open(fileobj=packed, mode="w") as tar:
+                for name in "A/old/b.gz", "A/new/b.gz", "A/other/b.gz":
+                    for file, content in (name, b"save"), (f"{name}.json", b"{}"):
+                        info = tarfile.TarInfo(f"starts/{file}")
+                        info.size = len(content)
+                        tar.addfile(info, io.BytesIO(content))
+            elsewhere = exchange.Elsewhere(store, None, starts)
+            self.assertIsNone(elsewhere.new_plan())
+            store.write("plan-starts.tar", packed.getvalue())
+            store.write("plan.json", json.dumps({"scenarios": ["A/old", "A/new"]}).encode())
+            self.assertEqual(elsewhere.new_plan(), {"scenarios": ["A/old", "A/new"]})
+            self.assertIsNone(elsewhere.new_plan())
+            self.assertEqual(sorted(str(p.relative_to(starts)) for p in starts.rglob("*.gz")), ["A/new/b.gz", "A/old/own.gz"])
+
+    def test_rules_replace_those_of_this_computer(self):
+        before = copy.deepcopy(train.rules())
+        self.addCleanup(train.use_rules, before)
+        train.use_rules({"goals": {"A/1": []}, "easier": {"A/1": {"fewer": 1}}})
+        self.assertEqual((goals.ALL, game.EASIER), ({"A/1": []}, {"A/1": {"fewer": 1}}))
+        train.use_rules(train.rules())  # when learner and player are one process
+        self.assertEqual(goals.ALL, {"A/1": []})
 
     def start(self, *command):
         process = subprocess.Popen([sys.executable, *map(str, command)], cwd=RL, start_new_session=True)
