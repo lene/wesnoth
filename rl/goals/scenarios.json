@@ -73,6 +73,18 @@
     {"text": "To travel east, defeat Mal-Kallat", "type": "defeat", "units": ["Mal-Kallat"]},
     {"text": "Death of Gweddry or Dacyn", "type": "keep_alive", "units": ["Gweddry", "Dacyn"]}
   ],
+  "Eastern_Invasion/04a_An_Elven_Interlude": [
+    {"text": "Move any unit to the signpost in the northwest", "type": "reach", "hexes": [[1, 2]]},
+    {"text": "Death of Gweddry or Dacyn", "type": "keep_alive", "units": ["Gweddry", "Dacyn"]}
+  ],
+  "The_South_Guard/04_Vale_of_Tears": [
+    {"text": "Cleanse the Vale of Tears", "type": "defeat", "enemy_leaders": true},
+    {"text": "Move Ethiliel to Mebrin’s village", "type": "reach", "units": ["Ethiliel"], "hexes": [[25, 28]]},
+    {"text": "Death of Deoran", "type": "keep_alive", "units": ["Deoran"]},
+    {"text": "Death of Sir Gerrick", "type": "keep_alive", "units": ["Sir Gerrick"]},
+    {"text": "Death of Minister Hylas", "type": "keep_alive", "units": ["Minister Hylas"]},
+    {"text": "Death of Ethiliel", "type": "keep_alive", "units": ["Ethiliel"]}
+  ],
   "Liberty/01_The_Raid": [
     {"text": "Defeat all of the Goblin marauders", "type": "defeat", "all_enemies": true},
     {"text": "Goblins reach the village of Dallben", "type": "block_enemies", "label": "Dallben"},
