@@ -40,6 +40,7 @@ from wesnoth_rl.encode import PLANE, Progress
 from wesnoth_rl.learned_policy import LearnedPolicy
 from wesnoth_rl.notebook import Notebook
 from wesnoth_rl.network import Network, collate, load, save
+from wesnoth_rl.prospects import Prospects, carried as carried_over, remember, reward
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
@@ -82,13 +83,15 @@ def play(job):
     reward for the first item that our units take, and whether units have to explore."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
-    per_turn, notebook, finds, explore = (*more, *(False, None, 0, False)[len(more):])
+    per_turn, notebook, finds, explore, prospects = (*more, *(False, None, 0, False, None)[len(more):])
     if _loaded[0] != (path, version):
         _loaded = (path, version), load(path)[0]
-    record, progress, potentials, purchases, turns, seconds = [], Progress(), [], [], [], time.monotonic()
+    record, progress, potentials, purchases, turns, seconds, ratio = [], Progress(), [], [], [], time.monotonic(), None
     policy = LearnedPolicy(_loaded[1], seed, best, record=record, leader_out=leader_out, buy_well=buy_well, explore=explore)
     row = {"scenario": scenario, "ease": ease, "leader_out": leader_out, "buy_well": buy_well, "explore": explore}
     key, difficulty = with_difficulty(scenario, difficulty)
+    if prospects and start:
+        row["carried"] = carried_over(start)
     notes = Notebook(notebook and Path(notebook[0]) / f"{scenario}.json") if notebook or finds else None
     try:
         with Game(*key.split("/"), ease=ease, start=start, difficulty=difficulty, notebook=notes) as game:
@@ -111,14 +114,17 @@ def play(job):
             if starts and row["result"] == "victory" and carries_over(scenario, ease) and game.next_scenario():
                 following = game.key + scenario[len(key):]
                 if following in starts[1]:
-                    game.save_start(starts[0] / following / f"{uuid.uuid4().hex}.gz")
+                    path = starts[0] / following / f"{uuid.uuid4().hex}.gz"
+                    game.save_start(path)
+                    if prospects:
+                        row["worth"], ratio = prospects.judge(following, carried_over(path))
     except GameError as error:
         return {**row, "result": "failed", "error": str(error)[:500]}, []
     row.update(decisions=len(record), seconds=round(time.monotonic() - seconds, 2))
     if not learn or not record:
         return row, []
     values = [r[3] for r in record]
-    advantages, returns = credit(values, potentials, (1.0 if row["result"] == "victory" else -1.0) + finds * min(row.get("items", 0), 1), purchases, turns if per_turn else None)
+    advantages, returns = credit(values, potentials, (reward(ratio) if row["result"] == "victory" else -1.0) + finds * min(row.get("items", 0), 1), purchases, turns if per_turn else None)
     # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
     # would learn never to go there, because these detours lose games as long as it does not know what to do next.
     return row, [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(record, advantages, returns)) if i not in policy.made_to or a > 0]
@@ -404,6 +410,9 @@ def summarize(rows):
                          **{k: round(sum(r[k] for r in done) / n, 2) for k in ("turn", "lost", "killed", "levelups",
                                                                             "decisions")},
                          **({"items": round(sum(r["items"] for r in done) / n, 2)} if done and "items" in done[0] else {})}
+        worth = [r["worth"] for r in done if r.get("worth") is not None]
+        if worth:  # of the starts that these games won for the next scenario
+            out[scenario]["worth"] = round(sum(worth) / len(worth), 3)
     return out
 
 
@@ -482,6 +491,8 @@ def main():
     parser.add_argument("--starts", type=Path, help="directory with starts of later scenarios, made by earlier wins here or "
                                                     "by campaign.py. Each game takes a random one. Scenarios without any "
                                                     "begin as if there had been nothing before")
+    parser.add_argument("--campaign", action="store_true", help="with --starts: a victory earns more, the better the "
+                        "campaign usually goes on with the units and the gold that are left. See wesnoth_rl/prospects.py")
     parser.add_argument("--notebooks", type=Path, metavar="DIRECTORY", help="the bot remembers there what it saw of each "
                         "scenario in earlier games: the map, items and who tried them")
     parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for the first item our units take in a "
@@ -523,11 +534,11 @@ def main():
     done, decisions = 0, 0
     levels = {s: 100 for s in args.scenarios if args.easier is not None
               and (s in args.easier if args.easier else with_difficulty(s)[0] in EASIER)}
-    wins = {s: 0.5 for s in args.scenarios}
+    wins, memory = {s: 0.5 for s in args.scenarios}, {}
     if latest.exists():
         network, data = load(latest, device)
         wins = {s: data.get("wins", {}).get(s, w) for s, w in wins.items()}
-        done, decisions = data["round"], data["decisions"]
+        done, decisions, memory = data["round"], data["decisions"], data.get("from_starts", {})
         levels = {s: data.get("levels", {}).get(s, level) for s, level in levels.items()}
     else:
         network = Network(args.channels, args.blocks).to(device)
@@ -554,11 +565,11 @@ def main():
     def jobs_of(number):
         """The games of a round, planned with what is known now."""
         rng = random.Random(args.seed * 1_000_003 + number)
-        share = share_games(args.games, wins, args.more)
+        share, prospects = share_games(args.games, wins, args.more), Prospects(memory, levels) if args.campaign else None
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore)
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects)
                 for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
         rng.shuffle(jobs)
         return jobs
@@ -602,7 +613,8 @@ def main():
         drop_old_starts(args.starts, args.scenarios)
         levels = {s: next_level(level, [r for r, _ in results if r["scenario"] == s]) for s, level in levels.items()}
         wins = recent_wins(wins, [r for r, _ in results])
-        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, wins=wins)
+        memory = remember(memory, [r for r, _ in results])
+        save(latest, network, optimizer=optimizer.state_dict(), round=number, decisions=decisions, levels=levels, wins=wins, from_starts=memory)
         if number % args.keep_every == 0:
             save(args.directory / f"generation-{number:05}.pt", network, round=number, decisions=decisions)
         with open(args.directory / "log.jsonl", "a") as f:

@@ -5,6 +5,13 @@ Description: >
   Creating this starts no machine. Delete the stack to remove everything except the bucket.
 
 Parameters:
+  Name:
+    Type: String
+    Default: wesnoth-ai
+    AllowedPattern: "wesnoth-ai(-[0-9]+)?"
+    Description: >
+      How the groups are called. For a second training at the same time, create another stack with another name, for example
+      wesnoth-ai-2, and use "group.py --group wesnoth-ai-2".
   User:
     Type: String
     Default: wesnoth-ai
@@ -50,7 +57,7 @@ Resources:
   Group:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
-      AutoScalingGroupName: wesnoth-ai
+      AutoScalingGroupName: !Ref Name
       # Safeguard: never more than one machine, and none until training is started.
       MinSize: "0"
       MaxSize: "1"
@@ -78,7 +85,7 @@ Resources:
   GpuGroup:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
-      AutoScalingGroupName: wesnoth-ai-gpu
+      AutoScalingGroupName: !Sub "${Name}-gpu"
       # Safeguard: never more than one machine, and none until training is started.
       MinSize: "0"
       MaxSize: "1"
@@ -128,7 +135,7 @@ Resources:
             # What to train, and with which branch of the code, is in run.json in the bucket.
             exec > /var/log/wesnoth-ai.log 2>&1
             export HOME=/root DEBIAN_FRONTEND=noninteractive AWS_DEFAULT_REGION=${AWS::Region}
-            export BUCKET=${Bucket} GROUP=wesnoth-ai
+            export BUCKET=${Bucket} GROUP=${Name}
             for try in 1 2 3 4 5; do apt-get update && apt-get install -y git python3-venv && break; sleep 20; done
             python3 -m venv /opt/venv && /opt/venv/bin/pip install -q boto3
             /opt/venv/bin/python - > /tmp/branch <<'END'
@@ -141,7 +148,7 @@ Resources:
             # The worker stops the group itself. If it could not even run, do it here, but not when AWS takes the
             # machine back: then the group should start another one.
             if [ $? = 1 ] && [ "$(systemctl is-system-running)" != stopping ]; then
-              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="wesnoth-ai", DesiredCapacity=0)'
+              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="${Name}", DesiredCapacity=0)'
             fi
 
   GpuTemplate:
@@ -169,7 +176,7 @@ Resources:
             # What to train, and with which branch of the code, is in learner.json in the bucket.
             exec > /var/log/wesnoth-ai.log 2>&1
             export HOME=/root DEBIAN_FRONTEND=noninteractive AWS_DEFAULT_REGION=${AWS::Region}
-            export BUCKET=${Bucket} GROUP=wesnoth-ai-gpu RUN=learner.json PLAYERS=wesnoth-ai
+            export BUCKET=${Bucket} GROUP=${Name}-gpu RUN=learner.json PLAYERS=${Name}
             for try in 1 2 3 4 5; do apt-get update && apt-get install -y git python3-venv && break; sleep 20; done
             python3 -m venv /opt/venv && /opt/venv/bin/pip install -q boto3
             /opt/venv/bin/python - > /tmp/branch <<'END'
@@ -182,7 +189,7 @@ Resources:
             # The worker stops the group itself. If it could not even run, do it here, but not when AWS takes the
             # machine back: then the group should start another one.
             if [ $? = 1 ] && [ "$(systemctl is-system-running)" != stopping ]; then
-              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="wesnoth-ai-gpu", DesiredCapacity=0)'
+              /opt/venv/bin/python -c 'import boto3; boto3.client("autoscaling").set_desired_capacity(AutoScalingGroupName="${Name}-gpu", DesiredCapacity=0)'
             fi
 
   # Choosing the machine. IAM cannot limit the spot price when somebody changes an Auto Scaling group, so nobody gets that
@@ -191,15 +198,15 @@ Resources:
   ChooseMachine:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: wesnoth-ai-choose-machine
-      Description: Changes the machine type of the Auto Scaling group wesnoth-ai, and nothing else
+      FunctionName: !Sub "${Name}-choose-machine"
+      Description: Changes the machine type of the training group, and nothing else
       Runtime: python3.13
       Handler: index.handler
       Timeout: 60
       Role: !GetAtt ChooseMachineRole.Arn
       LoggingConfig: {LogGroup: !Ref ChooseMachineLog}
       Environment:
-        Variables: {GROUP: wesnoth-ai, ALLOWED: !Ref MachineTypes}
+        Variables: {GROUP: !Ref Name, ALLOWED: !Ref MachineTypes}
       Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
       Code:
         ZipFile: |
@@ -222,7 +229,7 @@ Resources:
   ChooseMachineLog:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: /aws/lambda/wesnoth-ai-choose-machine
+      LogGroupName: !Sub "/aws/lambda/${Name}-choose-machine"
       RetentionInDays: 14
       Tags: [{Key: wesnoth, Value: "1"}, {Key: project, Value: wesnoth-ai}]
 
@@ -255,7 +262,7 @@ Resources:
               - Sid: ChangeTheGroup
                 Effect: Allow
                 Action: "autoscaling:UpdateAutoScalingGroup"
-                Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
+                Resource: !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}"
                 Condition:
                   NumericLessThanEqualsIfExists: {"autoscaling:MaxSize": "1", "autoscaling:MinSize": "0"}
               # AWS only accepts a changed group from somebody who could start its machines (it checks with a dry run).
@@ -307,8 +314,8 @@ Resources:
                 Effect: Allow
                 Action: "autoscaling:SetDesiredCapacity"
                 Resource:
-                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
-                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
+                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}"
+                  - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}-gpu"
               - Sid: Look
                 Effect: Allow
                 Action: ["autoscaling:DescribeScheduledActions", "ec2:DescribeInstances"]
@@ -349,14 +356,14 @@ Resources:
             Effect: Allow
             Action: "autoscaling:SetDesiredCapacity"
             Resource:
-              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
-              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}-gpu"
           - Sid: SetTheEndDate  # a scheduled change cannot allow more than one machine either
             Effect: Allow
             Action: "autoscaling:PutScheduledUpdateGroupAction"
             Resource:
-              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai"
-              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/wesnoth-ai-gpu"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}"
+              - !Sub "arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${Name}-gpu"
             Condition:
               NumericLessThanEqualsIfExists: {"autoscaling:MaxSize": "1", "autoscaling:MinSize": "0"}
 

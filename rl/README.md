@@ -101,6 +101,9 @@ Auto Scaling group that replaces the machine when AWS takes it back. Then:
     aws/group.py fetch out/tiny
     aws/group.py stop
 
+For two trainings at the same time, create a second stack from the template with `Name` wesnoth-ai-2, and put
+`--group wesnoth-ai-2` right after `group.py` for it. It has its own bucket.
+
 `--machine` can be any type in the parameter `MachineTypes` of the stack. It goes through a small function in the stack that
 changes nothing but the type, because AWS permissions could not keep the price limit otherwise.
 

@@ -24,6 +24,7 @@ from wesnoth_rl.learned_policy import LearnedPolicy, straying, waiting, wasteful
 from wesnoth_rl.memory import FORGET, Memory  # noqa: E402
 from wesnoth_rl.notebook import Notebook, named_places  # noqa: E402
 from wesnoth_rl.network import Hexes, HexConv, Network, collate, load, save  # noqa: E402
+from wesnoth_rl.prospects import CARRIED, ENOUGH, LATER, MEMORY, Prospects, remember, reward, success  # noqa: E402
 
 
 def positions(scenario, count):
@@ -560,11 +561,64 @@ class StartsTest(unittest.TestCase):
             (start,) = find_starts(tmp, following)[following[0]]
             row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, (tmp, following), False, False))
             self.assertIn(row["result"], ("victory", "defeat"))
+            self.assertNotIn("carried", row)
+            known = {following[0]: [{"carried": dict.fromkeys(CARRIED, n % 7), "ease": 0, "success": 0.5} for n in range(ENOUGH)]}
+            for seed in range(20):
+                row, better = play((network, 0, "RL_Test/rl_test", seed, False, True, 0, 0, None, None, (tmp, following), False, False,
+                                    False, None, 0, False, Prospects(known, {})))
+                if row["result"] == "victory":
+                    break
+            self.assertAlmostEqual(row["worth"], 0.5, places=2)
+            self.assertAlmostEqual(better[-1][4], reward(1.0), places=2)  # what the last decision led to
+            self.assertAlmostEqual(steps[-1][4], 1, places=5)
+            row, _ = play((network, 0, following[0], 1, False, True, 0, 0, None, start, (tmp, following), False, False, False, None, 0,
+                           False, Prospects({}, {})))
+            self.assertEqual(sorted(row["carried"]), sorted(CARRIED))
             row, _ = play((network, 0, "RL_Test/rl_test@1", seed, False, True, 0, 0, None, None, (tmp, following), False, False))
             self.assertIn(row["result"], ("victory", "defeat"))  # a win leads to rl_second@1, which nobody asked for
             self.assertFalse((tmp / "RL_Test" / "rl_second@1").exists())
             drop_old_starts(tmp, following, keep=1)
             self.assertEqual(len(find_starts(tmp, following)), 1)
+
+
+class ProspectsTest(unittest.TestCase):
+    start = {"gold": 20, "units": 6, "cost": 100, "experience": 20}
+
+    def games(self, count, chance):
+        rng = random.Random(1)
+        for _ in range(count):
+            start = {"gold": rng.randint(0, 100), "units": rng.randint(3, 9), "cost": 100, "experience": rng.randint(0, 50)}
+            yield {"carried": start, "ease": rng.choice((0, 80)), "success": float(rng.random() < chance(start))}
+
+    def test_finds_out_what_helps_later(self):
+        prospects = Prospects({"b": list(self.games(400, lambda start: start["gold"] / 100))}, {"b": 80})
+        poor, rich = (prospects.judge("b", {**self.start, "gold": gold})[0] for gold in (20, 80))
+        self.assertAlmostEqual(poor, 0.2, delta=0.12)
+        self.assertAlmostEqual(rich, 0.8, delta=0.12)
+        self.assertAlmostEqual(prospects.judge("b", {**self.start, "units": 9})[0], poor, delta=0.1)
+
+    def test_rewards_in_proportion_to_the_usual_start(self):
+        prospects = Prospects({"b": list(self.games(400, lambda start: start["gold"] / 500))}, {"b": 80})
+        poor, usual, rich = (prospects.judge("b", {**self.start, "gold": gold})[1] for gold in (10, 50, 90))
+        self.assertAlmostEqual(usual, 1, delta=0.35)
+        self.assertGreater(rich, 1.8 * poor)
+        self.assertEqual(reward(100.0), reward(None))
+        self.assertAlmostEqual(reward(1.0) + 1, 2 * (reward(0.0) + 1))  # half of a usual victory's count is for later
+
+    def test_does_not_judge_from_few_games(self):
+        self.assertEqual(Prospects({"b": list(self.games(20, lambda start: 0.5))}, {}).judge("b", {}), (None, None))
+
+    def test_later_scenarios_count_less(self):
+        self.assertEqual(success(False, 1.0), 0)
+        self.assertEqual(success(True, None), 1)
+        self.assertEqual(success(True, 0.0), 1 - LATER)
+
+    def test_keeps_the_newest_games(self):
+        row = {"scenario": "b", "carried": self.start, "ease": 0, "result": "victory", "worth": None}
+        memory = remember({}, [row, {**row, "result": "failed"}, {k: v for k, v in row.items() if k != "carried"}])
+        self.assertEqual(memory, {"b": [{"carried": self.start, "ease": 0, "success": 1.0}]})
+        memory = remember(memory, [{**row, "result": "defeat"}] * MEMORY)
+        self.assertEqual((len(memory["b"]), memory["b"][0]["success"]), (MEMORY, 0.0))
 
 
 class EasierTest(unittest.TestCase):

@@ -7,6 +7,7 @@
   aws/group.py status
   aws/group.py fetch out/tiny
   aws/group.py stop
+  aws/group.py --group wesnoth-ai-2 ...                                   the same for a second stack, see Name in infrastructure.yaml
 """
 import argparse
 import json
@@ -21,6 +22,12 @@ GROUP, GPU_GROUP, REGION = "wesnoth-ai", "wesnoth-ai-gpu", "eu-west-3"
 MAX_HOURS = 48
 
 
+def use(name):
+    """Makes everything here work with the groups of another stack."""
+    global GROUP, GPU_GROUP
+    GROUP, GPU_GROUP = name, f"{name}-gpu"
+
+
 def aws(*args):
     # One host name for all buckets, because access can be limited by host.
     config = tempfile.NamedTemporaryFile("w", suffix=".ini")
@@ -33,7 +40,8 @@ def aws(*args):
     return json.loads(done.stdout or "{}")
 
 
-def group(name=GROUP):
+def group(name=None):
+    name = name or GROUP
     found = aws("autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", name)["AutoScalingGroups"]
     if not found:
         raise SystemExit(f"there is no group {name}: create or update the stack from aws/infrastructure.yaml first")
@@ -71,7 +79,7 @@ def write(bucket, key, data):
         aws("s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file.name)
 
 
-def ends(name=GROUP):
+def ends(name):
     actions = aws("autoscaling", "describe-scheduled-actions", "--auto-scaling-group-name", name)
     return next((a["StartTime"] for a in actions["ScheduledUpdateGroupActions"] if a["ScheduledActionName"] == "end"), None)
 
@@ -89,7 +97,7 @@ def choose_machine(bucket, wanted, seconds=90):
     while machine_types(group()) != [wanted]:
         if time.monotonic() > tries:
             raise SystemExit(f"the machine type is still {machine_types(group())}, not starting. Is {wanted} in MachineTypes of "
-                             "the stack? The log group /aws/lambda/wesnoth-ai-choose-machine says more")
+                             f"the stack? The log group /aws/lambda/{GROUP}-choose-machine says more")
         time.sleep(3)
 
 
@@ -174,6 +182,7 @@ def fetch(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--group", default=GROUP, help="the Name of the stack to use")
     commands = parser.add_subparsers(required=True)
     p = commands.add_parser("start")
     p.add_argument("name")
@@ -195,6 +204,7 @@ def main():
     p.add_argument("directory", type=Path, help="its last part is the name of the run")
     p.set_defaults(run=fetch)
     args = parser.parse_args()
+    use(args.group)
     args.run(args)
 
 
