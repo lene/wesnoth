@@ -745,6 +745,21 @@ class CreditTest(unittest.TestCase):
         self.assertGreater(exact[1][3], won[1][3])  # a good outcome later counts for the end of the first scenario
         self.assertEqual(len(credited([part(2, [0]), part(2, [1])], [{"reward": 1.0}, {"reward": -1.0}], job)), 2)  # made to explore
 
+    def test_every_completed_scenario_counts_the_same(self):
+        job = [None] * 13 + [False, None, 0, False, None, True, True, 0.25]
+        def first_and_last(won):  # of a run of 300 decisions per scenario, whatever the bot expected
+            part = [[("x", 0, 0.0, 0.9)] * 300, [0.0] * 300, [False] * 300, [1] * 300, set()]
+            rows = [{"reward": 1.0, "result": "victory"}] * won + [{"reward": -1.0, "result": "defeat"}]
+            steps = credited([part] * (won + 1), rows, job)
+            return steps[0][4], steps[-1][4]
+        for won in range(6):
+            first, last = first_and_last(won)
+            self.assertAlmostEqual(first, -1 + 0.25 * won, places=4)
+            self.assertAlmostEqual(last, -1, places=4)
+        part = [[("x", 0, 0.0, 0.0)] * 2, [0.0] * 2, [False] * 2, [1] * 2, set()]
+        finished = credited([part, part], [{"reward": 1.0, "result": "victory"}] * 2, job)
+        self.assertAlmostEqual(finished[0][4], -0.5, places=5)  # the last one counts like the others
+
     def test_expectations_come_first(self):
         first = [None] * 13 + [False, None, 0, False, None, True, True]
         part = [[("x", 0, 0.0, 0.9)] * 2, [0.0] * 2, [False] * 2, [1] * 2, set()]

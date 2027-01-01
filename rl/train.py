@@ -120,8 +120,8 @@ def play_scenario(job, keep=None):
     """Plays one scenario. Returns the result and what credited() needs. `starts` in the job: None, or the directory for
     starts of later scenarios and the scenarios that need them. The last ones are optional: whether credit fades per turn,
     (directory with the notebooks, whether the bot may read them in this game), the reward for the first item that our units
-    take, whether units have to explore, what judges starts for --campaign, whether this is a run, and whether this is for
-    --expect-first. `keep`: where to put the start of the next scenario for this run."""
+    take, whether units have to explore, what judges starts for --campaign, whether this is a run, whether this is for
+    --expect-first, and the reward for each completed scenario with --each-win. `keep`: where to put the start of the next scenario for this run."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
     per_turn, notebook, finds, explore, prospects = (*more, *(False, None, 0, False, None)[len(more):])[:5]
@@ -180,7 +180,10 @@ def credited(parts, rows, job):
 
         a scenario completed    1 - ONWARD, and then ONWARD * (what the rest of the run brings)
         a defeat                -1
-        nothing left to play     1"""
+        nothing left to play     1
+
+    With `each` (--each-win), the run simply counts the completed scenarios: -1 + each * their number, without fading."""
+    each = job[20] if len(job) > 20 else 0
     finds, per_turn = job[15] if len(job) > 15 else 0, job[13] if len(job) > 13 else False
     records, potentials, purchases, turns, made_to, ends = [], [], [], [], set(), {}
     for i, ((record, p, bought, when, made), row) in enumerate(zip(parts, rows)):
@@ -190,27 +193,32 @@ def credited(parts, rows, job):
         purchases += bought
         turns += [t + (turns[-1] if turns and i else 0) for t in when] if per_turn else []
         on = i < len(parts) - 1
-        ends[len(records) - 1] = (1 - ONWARD if on else row["reward"]) + finds * min(row.get("items", 0), 1), ONWARD if on else 0
+        if each:
+            won, onward = each * (row["result"] == "victory") - (not on), on
+        else:
+            won, onward = 1 - ONWARD if on else row["reward"], ONWARD if on else 0
+        ends[len(records) - 1] = won + finds * min(row.get("items", 0), 1), onward
     values = [r[3] for r in records]
-    advantages, returns = credit(values, potentials, ends, purchases, turns or None, job[19] if len(job) > 19 else False)
+    advantages, returns = credit(values, potentials, ends, purchases, turns or None, job[19] if len(job) > 19 else False, 1 if each else DISCOUNT)
     # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
     # would learn never to go there, because these detours lose games as long as it does not know what to do next.
     return [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(records, advantages, returns)) if i not in made_to or a > 0]
 
 
-def credit(values, potentials, outcome, purchases=(), turns=None, only_outcome=False):
+def credit(values, potentials, outcome, purchases=(), turns=None, only_outcome=False, fade=DISCOUNT):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
     the value estimate. The reward is the change in progress at each step, plus `outcome` at the end. For a run, `outcome` is
     {last decision of a scenario: (its reward, how much counts what comes after it)}.
     `purchases` says for each decision whether it bought a unit. With `turns`, the turn of each decision, credit fades
-    from turn to turn instead of from decision to decision. With `only_outcome`, the target does not depend on `values`."""
+    from turn to turn instead of from decision to decision. With `only_outcome`, the target does not depend on `values`.
+    `fade`: how much less the future counts with every decision, without `turns`."""
     n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
     judged = np.zeros(n, np.float32)
     ends = outcome if isinstance(outcome, dict) else {n - 1: (outcome, 0)}
     for t in reversed(range(n)):
         last = t == n - 1
         won, onward = ends.get(t, (0, 1))
-        discount, trace, purchase_trace = DISCOUNT, TRACE, PURCHASE_TRACE
+        discount, trace, purchase_trace = fade, TRACE, PURCHASE_TRACE
         if turns and not last:
             passed = max(turns[t + 1] - turns[t], 0)
             discount, trace, purchase_trace = TURN_DISCOUNT ** passed, TURN_TRACE ** passed, TURN_PURCHASE_TRACE ** passed
@@ -598,6 +606,8 @@ def main():
     parser.add_argument("--runs", type=float, default=0, metavar="SHARE", help="with --starts: every game plays on through "
                         "its campaign until a defeat, and its reward is for the whole run, see credited(). This share of the "
                         "games begins with the first scenarios, the others with later ones, which few runs would reach")
+    parser.add_argument("--each-win", type=float, default=0, metavar="REWARD", help="with --runs: every completed scenario of "
+                        "a run adds this much, without fading. The longest run has to stay below 1: -1 + REWARD * scenarios")
     parser.add_argument("--expect-first", type=int, default=0, metavar="ROUNDS", help="when a network goes on with other "
                         "rewards: in the first rounds it only learns what they bring. Otherwise it unlearns winning moves "
                         "that bring less than it expected")
@@ -702,7 +712,7 @@ def main():
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0, number <= args.expect_first)
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0, number <= args.expect_first, args.each_win)
                 for s, ease in games]
         rng.shuffle(jobs)
         return jobs
