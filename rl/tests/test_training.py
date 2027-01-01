@@ -745,6 +745,25 @@ class CreditTest(unittest.TestCase):
         self.assertGreater(exact[1][3], won[1][3])  # a good outcome later counts for the end of the first scenario
         self.assertEqual(len(credited([part(2, [0]), part(2, [1])], [{"reward": 1.0}, {"reward": -1.0}], job)), 2)  # made to explore
 
+    def test_expectations_come_first(self):
+        first = [None] * 13 + [False, None, 0, False, None, True, True]
+        part = [[("x", 0, 0.0, 0.9)] * 2, [0.0] * 2, [False] * 2, [1] * 2, set()]
+        steps = credited([part, part], [{"reward": 1.0}, {"reward": -1.0}], first)  # whatever the bot expected, 0.9 here
+        self.assertAlmostEqual(steps[2][4], -DISCOUNT, places=5)
+        self.assertAlmostEqual(steps[0][4], DISCOUNT * (1 - ONWARD - ONWARD * DISCOUNT ** 2), places=5)
+
+        old, record = positions("RL_Test/rl_tiny", 40)
+        batch = collate([r[1] for r in record])
+        before = [x.detach() for x in old(batch)]
+        args = Namespace(clip=0.2, value_weight=0.5, entropy=0.01, passes=2, batch=16)
+        steps = [(pack(r[1]), r[2], r[3], i % 5 - 2.0, -0.9) for i, r in enumerate(record)]
+        optimizer = torch.optim.Adam(old.parameters(), 0.01)
+        for _ in range(3):
+            learn(old, optimizer, steps, args, only_expect=True)
+        after = old(batch)
+        self.assertTrue(torch.equal(before[0], after[0]))  # it still plays the same
+        self.assertLess(after[1].mean(), before[1].mean() - 0.2)
+
     def test_every_game_can_count_the_same(self):
         weighed = weigh_games([[("a",)] * 30, [], [("b",)] * 10])
         self.assertEqual([len(weighed), weighed[0], weighed[-1]], [40, ("a", 20 / 30), ("b", 2.0)])

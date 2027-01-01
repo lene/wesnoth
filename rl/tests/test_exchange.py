@@ -61,7 +61,7 @@ class ExchangeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             place, out = Path(tmp, "place"), Path(tmp, "out")
             store = exchange.open_store(place)
-            learner = "train.py", out, *SMALL, "--rounds", 5, "--ahead", 2, "--play-at", place, "--starts", out / "starts"
+            learner = "train.py", out, *SMALL, "--rounds", 5, "--ahead", 2, "--expect-first", 1, "--play-at", place, "--starts", out / "starts"
             first = self.start(*learner)
             player = self.start("player.py", place, "--workers", 2, "--wait", 0.2)
             self.until(lambda: (out / "log.jsonl").exists())

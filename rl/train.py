@@ -93,7 +93,7 @@ def use_rules(new):
 
 
 def play(job):
-    """Plays one game, or with the last value of the job a run: after a victory, it goes on with the next scenario, with the
+    """Plays one game, or a run if the job says so: after a victory, it goes on with the next scenario, with the
     units and the gold that are left, until a defeat or until there is no next scenario. Returns the result and, for
     learning, the decisions with their advantages and returns. The results of the later scenarios of a run are in "then"."""
     if len(job) < 19 or not job[18]:
@@ -120,8 +120,8 @@ def play_scenario(job, keep=None):
     """Plays one scenario. Returns the result and what credited() needs. `starts` in the job: None, or the directory for
     starts of later scenarios and the scenarios that need them. The last ones are optional: whether credit fades per turn,
     (directory with the notebooks, whether the bot may read them in this game), the reward for the first item that our units
-    take, whether units have to explore, what judges starts for --campaign, and whether this is a run. `keep`: where to put
-    the start of the next scenario for this run."""
+    take, whether units have to explore, what judges starts for --campaign, whether this is a run, and whether this is for
+    --expect-first. `keep`: where to put the start of the next scenario for this run."""
     global _loaded
     path, version, scenario, seed, best, learn, weight, ease, difficulty, start, starts, leader_out, buy_well, *more = job
     per_turn, notebook, finds, explore, prospects = (*more, *(False, None, 0, False, None)[len(more):])[:5]
@@ -192,18 +192,18 @@ def credited(parts, rows, job):
         on = i < len(parts) - 1
         ends[len(records) - 1] = (1 - ONWARD if on else row["reward"]) + finds * min(row.get("items", 0), 1), ONWARD if on else 0
     values = [r[3] for r in records]
-    advantages, returns = credit(values, potentials, ends, purchases, turns or None)
+    advantages, returns = credit(values, potentials, ends, purchases, turns or None, job[19] if len(job) > 19 else False)
     # Where a unit was made to explore, the network only learns from what turned out better than it expected. Otherwise it
     # would learn never to go there, because these detours lose games as long as it does not know what to do next.
     return [(*r[:3], a, g) for i, (r, a, g) in enumerate(zip(records, advantages, returns)) if i not in made_to or a > 0]
 
 
-def credit(values, potentials, outcome, purchases=(), turns=None):
+def credit(values, potentials, outcome, purchases=(), turns=None, only_outcome=False):
     """How much better each decision turned out than expected (generalized advantage estimation), and the target for
     the value estimate. The reward is the change in progress at each step, plus `outcome` at the end. For a run, `outcome` is
     {last decision of a scenario: (its reward, how much counts what comes after it)}.
     `purchases` says for each decision whether it bought a unit. With `turns`, the turn of each decision, credit fades
-    from turn to turn instead of from decision to decision."""
+    from turn to turn instead of from decision to decision. With `only_outcome`, the target does not depend on `values`."""
     n, advantages, running, patient = len(values), np.zeros(len(values), np.float32), 0.0, 0.0
     judged = np.zeros(n, np.float32)
     ends = outcome if isinstance(outcome, dict) else {n - 1: (outcome, 0)}
@@ -214,6 +214,8 @@ def credit(values, potentials, outcome, purchases=(), turns=None):
         if turns and not last:
             passed = max(turns[t + 1] - turns[t], 0)
             discount, trace, purchase_trace = TURN_DISCOUNT ** passed, TURN_TRACE ** passed, TURN_PURCHASE_TRACE ** passed
+        if only_outcome:
+            trace = purchase_trace = 1
         discount *= onward
         reward = won + (0 if last else discount * potentials[t + 1]) - potentials[t]
         surprise = reward + (0 if last else discount * values[t + 1]) - values[t]
@@ -371,16 +373,17 @@ class GraphicsCard:
                 self.choose(network)
 
 
-def learn(network, optimizer, steps, args, learners=None):
+def learn(network, optimizer, steps, args, learners=None, only_expect=False):
     """Several passes over the decisions of this round. Returns averages for the log. With Learners, several processes
     share the work: on processors, that is faster than one process with many threads. A decision can have a weight as its
-    last element, 1 on average."""
+    last element, 1 on average. `only_expect`: the network learns to expect what the games brought, but plays as before."""
     advantages, weights = np.array([s[3] for s in steps]), np.array([s[5] if len(s) > 5 else 1.0 for s in steps])
     mean = np.average(advantages, weights=weights)
     spread = np.average((advantages - mean) ** 2, weights=weights) ** 0.5 + 1e-6
     steps = [(*s[:3], (s[3] - mean) / spread, *s[4:]) for s in steps]
     totals, seen = Counter(), 0
     parameters = list(network.parameters())
+    trained = list(network.value.parameters()) if only_expect else parameters
     for _ in range(args.passes):
         random.shuffle(steps)
         batches = [steps[start:start + args.batch] for start in range(0, len(steps), args.batch)]
@@ -391,7 +394,10 @@ def learn(network, optimizer, steps, args, learners=None):
             for p in parameters:
                 p.grad = whole[position:position + p.numel()].view_as(p).clone()
                 position += p.numel()
-            torch.nn.utils.clip_grad_norm_(parameters, 0.5)
+            for p in parameters if only_expect else ():
+                if not any(p is t for t in trained):
+                    p.grad = None  # the optimizer leaves it alone
+            torch.nn.utils.clip_grad_norm_(trained, 0.5)
             optimizer.step()
             totals.update(numbers)
             seen += len(part)
@@ -592,6 +598,9 @@ def main():
     parser.add_argument("--runs", type=float, default=0, metavar="SHARE", help="with --starts: every game plays on through "
                         "its campaign until a defeat, and its reward is for the whole run, see credited(). This share of the "
                         "games begins with the first scenarios, the others with later ones, which few runs would reach")
+    parser.add_argument("--expect-first", type=int, default=0, metavar="ROUNDS", help="when a network goes on with other "
+                        "rewards: in the first rounds it only learns what they bring. Otherwise it unlearns winning moves "
+                        "that bring less than it expected")
     parser.add_argument("--notebooks", type=Path, metavar="DIRECTORY", help="the bot remembers there what it saw of each "
                         "scenario in earlier games: the map, items and who tried them")
     parser.add_argument("--finds", type=float, default=0, metavar="REWARD", help="for the first item our units take in a "
@@ -693,7 +702,7 @@ def main():
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0)
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0, number <= args.expect_first)
                 for s, ease in games]
         rng.shuffle(jobs)
         return jobs
@@ -726,7 +735,7 @@ def main():
         played, rows = time.monotonic(), all_rows(results)
         steps = weigh_games([game for _, game in results]) if args.weigh_games else [s for _, game in results for s in game]
         decisions += len(steps)
-        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners),
+        row = {"round": number, "decisions": decisions, **learn(network, optimizer, steps, args, learners, number <= args.expect_first),
                "play_seconds": round(played - started, 1), "learn_seconds": round(time.monotonic() - played, 1),
                "portion": learners.portion, "whole_maps": network.whole_maps,
                "scenarios": summarize(rows), **({"runs": how_far(results, first_scenarios(args.scenarios))} if args.runs else {}),
