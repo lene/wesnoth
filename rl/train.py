@@ -45,6 +45,8 @@ from wesnoth_rl.prospects import Prospects, carried as carried_over, remember, r
 
 DISCOUNT, TRACE = 0.998, 0.95  # per decision
 ONWARD = 0.7  # in a run, how much the rest of it counts for the decisions of the scenario before
+LOST = -0.6  # with --each-win. The value of a position is a tanh: near -1 it cannot settle and stays too high, which looks as
+# if everything that the bot does in a lost scenario, above all buying units, were a mistake
 PURCHASE_TRACE = 0.997  # a purchase pays off late: it is judged mostly by how the game ends
 TURN_DISCOUNT, TURN_TRACE, TURN_PURCHASE_TRACE = 0.967, 0.8, 0.95  # with --credit-per-turn. A turn has about 17 decisions, so
 # only the trace differs much from the above: decisions of the last five turns share the credit, instead of the last one
@@ -137,6 +139,7 @@ def play_scenario(job, keep=None):
     try:
         with Game(*key.split("/"), ease=ease, start=start, difficulty=difficulty, notebook=notes) as game:
             while (request := game.next_request()) is not None:
+                row["turns"] = max((request["state"] if request["t"] == "choice" else request)["max_turns"], 0)
                 if notes and not (notebook and notebook[1]):  # as in a scenario that is new to the bot, but it takes notes
                     (request["state"] if request["t"] == "choice" else request).pop("notebook")
                 potential = weight * progress(request["state"] if request["t"] == "choice" else request, game) + finds * (min(notes.taken, 1) if notes else 0)
@@ -182,8 +185,10 @@ def credited(parts, rows, job):
         a defeat                -1
         nothing left to play     1
 
-    With `each` (--each-win), the run simply counts the completed scenarios: -1 + each * their number, without fading."""
-    each = job[20] if len(job) > 20 else 0
+    With `each` (--each-win), the run simply counts the completed scenarios: LOST + each * their number, without fading, and
+    `longer` (--last-longer) * the share of the turns that the lost scenario lasted. Without the latter, nothing that the bot
+    does in a scenario that it always loses makes a difference, and it slowly forgets how to play there."""
+    each, longer = job[20] if len(job) > 20 and job[20] else (0, 0)
     finds, per_turn = job[15] if len(job) > 15 else 0, job[13] if len(job) > 13 else False
     records, potentials, purchases, turns, made_to, ends = [], [], [], [], set(), {}
     for i, ((record, p, bought, when, made), row) in enumerate(zip(parts, rows)):
@@ -194,7 +199,8 @@ def credited(parts, rows, job):
         turns += [t + (turns[-1] if turns and i else 0) for t in when] if per_turn else []
         on = i < len(parts) - 1
         if each:
-            won, onward = each * (row["result"] == "victory") - (not on), on
+            lasted = 0 if row["result"] == "victory" else min(row["turn"] / (row.get("turns") or 40), 1)
+            won, onward = each * (row["result"] == "victory") + longer * lasted + (0 if on else LOST), on
         else:
             won, onward = 1 - ONWARD if on else row["reward"], ONWARD if on else 0
         ends[len(records) - 1] = won + finds * min(row.get("items", 0), 1), onward
@@ -607,7 +613,9 @@ def main():
                         "its campaign until a defeat, and its reward is for the whole run, see credited(). This share of the "
                         "games begins with the first scenarios, the others with later ones, which few runs would reach")
     parser.add_argument("--each-win", type=float, default=0, metavar="REWARD", help="with --runs: every completed scenario of "
-                        "a run adds this much, without fading. The longest run has to stay below 1: -1 + REWARD * scenarios")
+                        "a run adds this much, without fading. The longest run has to stay below 1: LOST + REWARD * scenarios")
+    parser.add_argument("--last-longer", type=float, default=0, metavar="REWARD", help="with --each-win: what a scenario is "
+                        "worth that is lost in its last turn, and less if it is lost earlier. See credited()")
     parser.add_argument("--expect-first", type=int, default=0, metavar="ROUNDS", help="when a network goes on with other "
                         "rewards: in the first rounds it only learns what they bring. Otherwise it unlearns winning moves "
                         "that bring less than it expected")
@@ -712,7 +720,7 @@ def main():
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
                  start_of(s, rng) if carries_over(s, ease) else None, args.starts and (args.starts, args.scenarios),
                  rng.random() < args.leader_out, rng.random() < args.buy_well and s in (args.buy_well_in or args.scenarios), args.credit_per_turn,
-                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0, number <= args.expect_first, args.each_win)
+                 (str(args.notebooks), rng.random() >= args.without_notebook) if args.notebooks else None, args.finds, rng.random() < args.explore, prospects, args.runs > 0, number <= args.expect_first, (args.each_win, args.last_longer))
                 for s, ease in games]
         rng.shuffle(jobs)
         return jobs
