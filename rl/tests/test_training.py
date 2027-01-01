@@ -602,7 +602,7 @@ class StartsTest(unittest.TestCase):
             self.assertEqual(all_rows([(row, steps)]), [row, second])
 
     def test_where_campaigns_begin(self):
-        self.assertEqual(first_scenarios(["A/01_a@3", "A/02_b@3", "A/02_b", "B/01_c", "B/04a_d"]), ["A/01_a@3", "A/02_b", "B/01_c"])
+        self.assertEqual(first_scenarios(["A/01_a@3", "A/01_a", "A/02_b@1", "B/04a_d", "B/01_c"]), ["A/01_a@3", "A/01_a", "B/01_c"])
 
 
 class ProspectsTest(unittest.TestCase):

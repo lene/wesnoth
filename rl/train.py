@@ -507,11 +507,9 @@ def how_far(results, firsts):
 
 
 def first_scenarios(scenarios):
-    """Those that no other one of the same campaign and difficulty comes before, by the numbers in their names."""
-    def campaign(s):
-        key, difficulty = with_difficulty(s)
-        return key.split("/")[0], difficulty
-    return [s for s in scenarios if not any(campaign(o) == campaign(s) and o < s for o in scenarios)]
+    """Those that no other one of the same campaign comes before, at any difficulty, by the numbers in their names."""
+    keys = [with_difficulty(s)[0] for s in scenarios]
+    return [s for s, key in zip(scenarios, keys) if key == min(k for k in keys if k.split("/")[0] == key.split("/")[0])]
 
 
 def interval(won, games):
@@ -689,7 +687,7 @@ def main():
         share, prospects = share_games(args.games, wins, args.more), Prospects(memory, levels) if args.campaign else None
         games = [(s, ease) for s in args.scenarios for ease in starts(levels.get(s, 0), share[s], rng)]
         if args.runs:
-            later = share_games(args.games - round(args.runs * args.games), {s: w for s, w in wins.items() if s not in firsts}, args.more)
+            later = share_games(args.games - round(args.runs * args.games), {s: w for s, w in wins.items() if s in carried and s not in firsts}, args.more)
             games = [(s, 0) for s in firsts for _ in range(round(args.runs * args.games / len(firsts)))]
             games += [(s, ease) for s, n in later.items() for ease in starts(levels.get(s, 0), n, rng)]
         jobs = [(str(latest), number, s, rng.getrandbits(48), False, True, 1.0 if s in args.progress_in else args.progress, ease, args.difficulty,
